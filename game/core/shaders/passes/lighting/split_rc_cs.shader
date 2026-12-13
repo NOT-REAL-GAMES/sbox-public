@@ -78,6 +78,7 @@ int g_nIdsNormals < Attribute( "BorealisIdsNormalsOn" ); Default( 0 ); >;
 
 #if D_PASS == PASS_RESOLVE
 	Texture2D<float4> g_tRcAtlas < Attribute( "SplitRcAtlas" ); SrgbRead( false ); >;
+	float g_flRcIntensity < Attribute( "SplitRcIntensity" ); Default( 1.0f ); >;
 
 	// The viewport's indirect diffuse light: what the cascades resolved, and in alpha how much of the hemisphere that is
 	RWTexture2D<float4> g_RcOut < Attribute( "SplitRcOut" ); >;
@@ -986,6 +987,11 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 		{
 			// The LOD, and the overlap with the next in blue
 			vResult = float4( frac( nLod * 0.381966 ), frac( nLod * 0.618034 + 0.25 ), flBlend, 1 );
+		}
+		else
+		{
+			// Scale the resolved light and leave its coverage of the surface's ambient light intact.
+			vResult.rgb = min( vResult.rgb * g_flRcIntensity, 65504.0f );
 		}
 
 		g_RcOut[ vPixel ] = vResult;

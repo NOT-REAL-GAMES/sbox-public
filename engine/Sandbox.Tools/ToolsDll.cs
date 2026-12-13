@@ -35,6 +35,8 @@ internal class ToolsDll : IToolsDll
 	/// <inheritdoc />
 	public bool IsApplicationActive => Native.QApp.IsApplicationActive();
 
+	void IToolsDll.OnGamepadButtonPressed( GamepadCode button ) => EditorController.OnButtonPressed( button );
+
 	async Task<Bitmap> IToolsDll.LoadTextureThumbnailAsync( string path, System.Threading.CancellationToken token )
 	{
 		var asset = AssetSystem.FindByPath( path );

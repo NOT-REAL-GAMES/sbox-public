@@ -26,6 +26,8 @@ internal sealed partial class Controller
 	/// </summary>
 	internal Input.Context InputContext { get; set; }
 
+	internal bool RightBumperDown { get; set; }
+
 	/// SDL reports values between this range
 	internal static readonly Vector2 AXIS_RANGE = new( -32768, 32767 );
 

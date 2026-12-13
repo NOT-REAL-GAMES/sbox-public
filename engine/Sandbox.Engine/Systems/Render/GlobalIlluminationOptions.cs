@@ -13,6 +13,12 @@ internal static class GlobalIlluminationOptions
 	public static bool Enabled { get; set; } = false;
 
 	/// <summary>
+	/// Multiplier for the resolved diffuse bounce light.
+	/// </summary>
+	[ConVar( "r.gi.intensity", Min = 0.0f, Help = "Scale the real-time diffuse bounce light. 0 removes the bounce and 1 uses the default brightness." )]
+	public static float Intensity { get; set; } = 1.0f;
+
+	/// <summary>
 	/// Pixels between rays on each axis.
 	/// </summary>
 	[ConVar( "r.gi.resolution", Min = 1, Max = 4, Help = "Pixels between global illumination rays on each axis (1: a ray from every pixel each frame, 2: from one in four)." )]

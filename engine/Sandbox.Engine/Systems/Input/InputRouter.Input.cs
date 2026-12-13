@@ -125,7 +125,10 @@ internal static partial class InputRouter
 			return;
 		}
 
-		OnGamepadCode( deviceId, button.ToGamepadCode(), down );
+		var code = button.ToGamepadCode();
+		OnGamepadCode( deviceId, code, down );
+
+		if ( down ) IToolsDll.Current?.OnGamepadButtonPressed( code );
 	}
 
 	/// <summary>
@@ -191,11 +194,15 @@ internal static partial class InputRouter
 
 		SetButtonState( code, down );
 
-		foreach ( var action in Sandbox.Input.InputActions.Where( x => x.GamepadCode != GamepadCode.None && x.GamepadCode == code ) )
-		{
-			if ( controller?.InputContext is not { } controllerContext )
-				continue;
+		if ( controller is not null && code == GamepadCode.SwitchRightBumper )
+			controller.RightBumperDown = down;
 
+		// Editor and launcher input can arrive before a project's bindings are loaded.
+		if ( controller?.InputContext is not { } controllerContext || Sandbox.Input.InputActions is not { } actions )
+			return;
+
+		foreach ( var action in actions.Where( x => x.GamepadCode != GamepadCode.None && x.GamepadCode == code ) )
+		{
 			var mask = 1UL << Sandbox.Input.GetActionIndex( action );
 			controllerContext.AccumulateAction( mask, down );
 			if ( down )

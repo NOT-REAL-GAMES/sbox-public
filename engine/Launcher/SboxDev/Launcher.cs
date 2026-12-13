@@ -2,6 +2,7 @@
 using System;
 using System.Diagnostics;
 using System.Linq;
+using System.Runtime.InteropServices;
 
 namespace Sandbox;
 
@@ -41,11 +42,21 @@ public static class Launcher
 			return 0;
 		}
 
+		if ( OperatingSystem.IsLinux() )
+		{
+			// Qt 5's XCB backing store clips the editor at scales below 100%.
+			// Set Qt's native environment before startup and honor an explicit override.
+			SetEnv( "QT_SCALE_FACTOR_ROUNDING_POLICY", "Round", 0 );
+		}
+
 		var appSystem = new EditorAppSystem();
 		appSystem.Run();
 
 		return 0;
 	}
+
+	[DllImport( "libc", EntryPoint = "setenv" )]
+	private static extern int SetEnv( string name, string value, int overwrite );
 
 	private static bool HasCommandLineSwitch( string switchName )
 	{

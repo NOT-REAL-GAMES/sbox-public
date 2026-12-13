@@ -40,6 +40,7 @@ internal class PageGeneral : Widget
 
 			sheet.AddProperty( () => EditorPreferences.ClearConsoleOnPlay );
 			sheet.AddProperty( () => EditorPreferences.FullScreenOnPlay );
+			sheet.AddProperty( () => EditorPreferences.ControllerNavigation );
 			sheet.AddProperty( () => EditorPreferences.FastHotload );
 
 			Layout.Add( sheet );

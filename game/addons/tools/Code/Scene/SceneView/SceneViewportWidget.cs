@@ -400,6 +400,35 @@ public partial class SceneViewportWidget : Widget
 		}
 	}
 
+	void UpdateControllerCamera()
+	{
+		if ( !EditorController.TryGetSticks( out var move, out var look ) )
+			return;
+		if ( move.IsNearZeroLength && look.IsNearZeroLength )
+			return;
+
+		var elapsed = Math.Clamp( RealTime.Delta, 0f, 0.05f );
+		if ( !look.IsNearZeroLength )
+		{
+			var angles = _activeCamera.WorldRotation.Angles();
+			angles.yaw -= look.x * Sandbox.Preferences.ControllerLookYawSpeed * elapsed;
+			angles.pitch = (angles.pitch + look.y * Sandbox.Preferences.ControllerLookPitchSpeed * elapsed).Clamp( -89f, 89f );
+			angles.roll = 0f;
+			_activeCamera.WorldRotation = angles;
+		}
+
+		move = move.ClampLength( 1f );
+		var rotation = _activeCamera.WorldRotation;
+		var direction = rotation.Right * move.x - rotation.Forward * move.y;
+		_activeCamera.WorldPosition += direction * (100f * EditorPreferences.CameraSpeed * elapsed);
+
+		// Manual flight takes over from selection framing and residual mouse movement.
+		cameraTargetPosition = null;
+		cameraVelocity = default;
+		GizmoInstance.SetValue<Vector3?>( "CameraTarget", null );
+		GizmoInstance.SetValue( "CameraVelocity", Vector3.Zero );
+	}
+
 	protected override void OnMousePress( MouseEvent e )
 	{
 		if ( SceneView.CurrentView == SceneViewWidget.ViewMode.Game )
@@ -676,6 +705,11 @@ public partial class SceneViewportWidget : Widget
 				{
 					cameraTargetPosition = null;
 					GizmoInstance.Input.IsHovered = false;
+				}
+				else if ( isActive && hasMouseFocus && Renderer.IsUnderMouse && Application.MouseButtons == MouseButtons.None
+					&& State.View == ViewMode.Perspective && !WantOrtho && SourceCamera is null && !Session.IsPlaying )
+				{
+					UpdateControllerCamera();
 				}
 			}
 			else if ( blockCamera )

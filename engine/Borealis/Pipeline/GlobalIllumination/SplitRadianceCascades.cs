@@ -65,6 +65,7 @@ internal sealed class SplitRadianceCascades : IDisposable
 	static readonly StringToken AtlasOutName = new( "SplitRcAtlasOut" );
 	static readonly StringToken AtlasName = new( "SplitRcAtlas" );
 	static readonly StringToken OutName = new( "SplitRcOut" );
+	static readonly StringToken IntensityName = new( "SplitRcIntensity" );
 
 	/// <summary>
 	/// Mirrors <c>SplitRcConstants_t</c> (sbox/classes/split_rc.slangh).
@@ -324,6 +325,8 @@ internal sealed class SplitRadianceCascades : IDisposable
 		rc.EndGpuScope( scope );
 
 		scope = rc.BeginGpuScope( "Split RC Resolve" );
+		var intensity = settings.Intensity;
+		parameters.Set( IntensityName, float.IsFinite( intensity ) ? MathF.Max( intensity, 0.0f ) : 1.0f );
 		ok &= Grid( rc, material, parameters, Pass.Resolve, width, height );
 		rc.EndGpuScope( scope );
 

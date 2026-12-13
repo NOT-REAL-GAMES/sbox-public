@@ -17,6 +17,11 @@ public readonly struct GlobalIlluminationSettings
 	public bool Enabled { get; init; }
 
 	/// <summary>
+	/// Multiplier for resolved diffuse bounce light. Probe coverage is independent of this value.
+	/// </summary>
+	public float Intensity { get; init; } = 1.0f;
+
+	/// <summary>
 	/// Pixels between rays on each axis: 1 traces a ray from every pixel each frame, 2 from a pixel in every four.
 	/// </summary>
 	public int Resolution { get; init; } = 2;

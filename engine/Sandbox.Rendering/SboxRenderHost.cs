@@ -30,6 +30,7 @@ internal sealed class SboxRenderHost : RenderHost
 	public override GlobalIlluminationSettings GlobalIllumination => new()
 	{
 		Enabled = GlobalIlluminationOptions.Enabled,
+		Intensity = GlobalIlluminationOptions.Intensity,
 		Resolution = GlobalIlluminationOptions.Resolution,
 		ProbeSpacing = GlobalIlluminationOptions.ProbeSpacing,
 		NearField = GlobalIlluminationOptions.NearField,

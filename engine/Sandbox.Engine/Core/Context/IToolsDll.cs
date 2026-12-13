@@ -41,6 +41,7 @@ internal unsafe interface IToolsDll
 	public bool IsApplicationActive { get; }
 
 	public void OnFunctionKey( ButtonCode key, KeyboardModifiers modifiers );
+	public void OnGamepadButtonPressed( GamepadCode button );
 
 	/// <summary>
 	/// Registers exclusive Sandbox.Tools <see cref="Sandbox.IHandle"/> types

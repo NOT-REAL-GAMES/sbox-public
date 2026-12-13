@@ -28,6 +28,14 @@ public static class EditorPreferences
 		set => EditorCookie.Set( "FullScreenOnPlay", value );
 	}
 
+	[Title( "Controller Navigation" )]
+	[Description( "Hold R1 to fly with the sticks in the perspective viewport. Use the D-pad to navigate, A to confirm, B to cancel, and L1 to move focus backward." )]
+	public static bool ControllerNavigation
+	{
+		get => EditorCookie.Get( "ControllerNavigation", true );
+		set => EditorCookie.Set( "ControllerNavigation", value );
+	}
+
 	[Description( "Use a much faster way of loading code changes if you only change method bodies. Will currently break stack traces of hotloaded methods." )]
 	public static bool FastHotload
 	{
