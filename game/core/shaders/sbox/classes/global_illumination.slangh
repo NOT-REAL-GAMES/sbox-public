@@ -1,7 +1,6 @@
 #ifndef GLOBAL_ILLUMINATION_SLANGH
 #define GLOBAL_ILLUMINATION_SLANGH
 
-#include "sbox/view.slangh"
 #include "sbox/classes/bindless.slangh"
 
 // The frame's indirect diffuse light from Split Radiance Cascades (passes/lighting/split_rc_cs.shader), a texel per pixel
@@ -16,13 +15,14 @@ struct GlobalIllumination
         return g_nGlobalIlluminationIndex > 0;
     }
 
-    // The light the cascades resolved at a pixel of the viewport, as the radiance a diffuse surface there sees, and in
-    // alpha how much of its hemisphere that accounts for: the rest is for whatever ambient light the surface has.
+    // The light the cascades resolved at a pixel, as the radiance a diffuse surface there sees, and in alpha how much of
+    // its hemisphere that accounts for: the rest is for whatever ambient light the surface has. The position is the
+    // pixel's within the viewport (SV_Position less g_vViewportOffset, as ScreenSpaceAmbientOcclusion::Sample takes it):
+    // the texture is the viewport's size.
     static float4 Sample( float4 ScreenPosition )
     {
         Texture2D tResolved = Bindless::GetTexture2D( asDynamicUniform( UniformIndex( g_nGlobalIlluminationIndex ) ) );
-        // The texture is the viewport's size, which can sit anywhere in its target
-        return tResolved.Load( int3( ScreenPosition.xy - g_vViewportOffset.xy, 0 ) );
+        return tResolved.Load( int3( ScreenPosition.xy, 0 ) );
     }
 };
 
