@@ -1,38 +1,48 @@
 namespace Sandbox;
 
+using Borealis;
 using Sandbox.Rendering;
-using System;
 using System.Collections.Generic;
-using System.Linq;
 using System.Runtime.InteropServices;
+using System.Threading;
 using System.Threading.Tasks;
 
 /// <summary>
-/// The scene's static geometry as a <see cref="Bvh"/>, for the global illumination rays the screen can't answer
-/// (<c>r.gi.offscreen</c>): rays that leave the view or pass behind something are traced against it instead, and take the
-/// sun's and the ambient light off what they hit (split_rc_cs's <c>D_BVH</c>). Mesh components and static model renderers
-/// only, each triangle with its material's average colour; rebuilt on a worker when they change.
+/// Supplies scene geometry for Split Radiance Cascades. Hardware ray queries use rigid renderers and mesh components.
+/// The optional software BVH continues screen-space rays through static geometry.
 /// </summary>
 sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIlluminationSceneSystem>
 {
-	// More than this and the rest is left out: a ray walks the tree without a stack, so a larger scene costs every ray
 	const int MaxTriangles = 1_000_000;
-
-	// Updates between looks at whether the static geometry changed
 	const int CheckInterval = 60;
 
-	sealed record Built( Bvh Tree, uint[] Colours, int Signature );
+	enum TraceMode { None, Hardware, Software }
 
-	// What's bound, and what was before it: cameras keep the scene's attributes they merged for a frame after they change
-	Bvh bound, retired;
-	GpuBuffer<uint> colours, retiredColours;
+	sealed class Geometry : IDisposable
+	{
+		public Bvh Software;
+		public GpuRayTracingScene Hardware;
+		public GpuBuffer<uint> Colours;
+		public GpuBuffer<Vector4> Normals;
 
-	Task<Built> building;
-	int signature;
-	bool built, on, warned;
-	int sinceCheck = CheckInterval;
+		public void Dispose()
+		{
+			Software?.Dispose();
+			Hardware?.Dispose();
+			Colours?.Dispose();
+			Normals?.Dispose();
+		}
+	}
 
-	readonly Dictionary<Material, Vector3> albedos = new();
+	sealed record SoftwareBuild( Task<Bvh> Tree, uint[] Colours );
+
+	Geometry bound, retired;
+	SoftwareBuild building;
+	TraceMode mode;
+	int? signature;
+	int sinceCheck;
+	bool warnedForTriangleLimit, hardwareFailed;
+	Dictionary<Guid, Transform> rigidTransforms = new();
 
 	public GlobalIlluminationSceneSystem( Scene scene ) : base( scene )
 	{
@@ -41,69 +51,96 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 
 	public override void Dispose()
 	{
-		Scene?.RenderAttributes?.Set( "SplitRcScene", false );
-		bound?.Dispose();
+		Publish( null );
 		retired?.Dispose();
-		colours?.Dispose();
-		retiredColours?.Dispose();
-		bound = retired = null;
-		colours = retiredColours = null;
-
+		retired = null;
+		AbandonSoftwareBuild();
 		base.Dispose();
 	}
 
 	void Update()
 	{
-		if ( !Graphics.IsAvailable || Scene?.RenderAttributes is null )
-			return;
+		if ( !Graphics.IsAvailable || Scene?.RenderAttributes is null ) return;
 
-		if ( !GlobalIlluminationOptions.Enabled || !GlobalIlluminationOptions.OffScreen )
+		var enabled = GlobalIlluminationOptions.IsEnabled;
+		var useHardware = enabled && GlobalIlluminationOptions.UseRayTracing;
+		if ( !useHardware ) hardwareFailed = false;
+		var wanted = TraceMode.None;
+		if ( enabled )
 		{
-			// The buffers stay until the system goes, as the DDGI volumes' do: views may still have them bound
-			if ( on ) Scene.RenderAttributes.Set( "SplitRcScene", false );
-			on = false;
-			return;
+			if ( useHardware && !hardwareFailed ) wanted = TraceMode.Hardware;
+			else if ( GlobalIlluminationOptions.OffScreen ) wanted = TraceMode.Software;
 		}
 
-		if ( building is { IsCompleted: true } )
-			Finish();
-
-		if ( building is not null )
-			return;
-
-		if ( bound is not null && !on )
+		if ( wanted != mode )
 		{
-			Scene.RenderAttributes.Set( "SplitRcScene", true );
-			on = true;
+			Publish( null );
+			AbandonSoftwareBuild();
+			rigidTransforms.Clear();
+			signature = null;
+			mode = wanted;
 		}
 
-		if ( built && ++sinceCheck < CheckInterval )
-			return;
+		if ( mode == TraceMode.None ) return;
+		if ( building is { Tree.IsCompleted: false } ) return;
+		if ( building is null && signature.HasValue && ++sinceCheck < CheckInterval ) return;
 
 		sinceCheck = 0;
-
 		var meshes = Scene.GetAll<MeshComponent>().Where( x => x.Active && x.Mesh is not null && !x.HideInGame ).ToArray();
-		var models = Scene.GetAll<ModelRenderer>().Where( x => x.Active && x.IsBaked ).ToArray();
+		var models = CollectModels();
 		var now = Signature( meshes, models );
-		if ( built && now == signature )
+		if ( signature == now )
+		{
+			if ( building is not null ) FinishSoftwareBuild();
 			return;
+		}
 
-		Start( meshes, models, now );
+		AbandonSoftwareBuild();
+		signature = now;
+		Build( meshes, models );
 	}
 
-	/// <summary>
-	/// What the tree was built from, to see when it needs building again: which renderers, where, and drawn as what. An edit
-	/// to a mesh component's faces that leaves these alone isn't seen until something else changes.
-	/// </summary>
-	static int Signature( MeshComponent[] meshes, ModelRenderer[] models )
+	List<ModelRenderer> CollectModels()
+	{
+		var models = new List<ModelRenderer>();
+		var transforms = mode == TraceMode.Hardware ? new Dictionary<Guid, Transform>() : null;
+		foreach ( var model in Scene.GetAll<ModelRenderer>() )
+		{
+			if ( !model.Active ) continue;
+			if ( mode == TraceMode.Software )
+			{
+				if ( model.IsBaked ) models.Add( model );
+				continue;
+			}
+
+			if ( !model.HasRigidRenderMeshes || !model.RenderOptions.Game || model.RenderOptions.Overlay
+				|| model.RenderType == ModelRenderer.ShadowRenderType.ShadowsOnly || model.GameObject.Tags.Has( "hidden", false ) ) continue;
+			if ( !model.GameObject.IsStatic )
+			{
+				var transform = model.WorldTransform;
+				transforms[model.Id] = transform;
+				// Leave moving rigid objects to screen-space GI until they settle. Otherwise a single actor's motion
+				// would continuously rebuild the entire world-space acceleration structure.
+				if ( rigidTransforms.TryGetValue( model.Id, out var previous ) && !previous.Equals( transform ) ) continue;
+			}
+			models.Add( model );
+		}
+
+		if ( transforms is not null ) rigidTransforms = transforms;
+		return models;
+	}
+
+	static int Signature( MeshComponent[] meshes, List<ModelRenderer> models )
 	{
 		var hash = new HashCode();
 		hash.Add( meshes.Length );
-		hash.Add( models.Length );
+		hash.Add( models.Count );
 
 		foreach ( var mesh in meshes )
 		{
 			hash.Add( mesh.Id );
+			hash.Add( mesh.Mesh );
+			hash.Add( mesh.Mesh.TopologyVersion );
 			hash.Add( mesh.WorldTransform );
 			hash.Add( mesh.Color );
 		}
@@ -113,44 +150,58 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 			hash.Add( model.Id );
 			hash.Add( model.WorldTransform );
 			hash.Add( model.Model );
+			hash.Add( model.Model.MeshInfo );
 			hash.Add( model.Tint );
 			hash.Add( model.BodyGroups );
+			hash.Add( model.LightmapLod );
 			hash.Add( model.MaterialOverride );
 			hash.Add( model.MaterialGroup );
+			hash.Add( model.MaterialOverrideVersion );
+			var materials = model.Model.Materials;
+			for ( int i = 0; i < materials.Length; i++ )
+			{
+				var material = model.MaterialOverride ?? model.Materials.GetOverride( i ) ?? materials[i];
+				hash.Add( material?.ShaderVersion );
+				hash.Add( material?.SetInCodeVersion );
+			}
 		}
 
 		return hash.ToHashCode();
 	}
 
-	/// <summary>
-	/// Read the geometry here, on the main thread, as the lightmap bake does (nothing native is touched off it), then build
-	/// the tree on a worker.
-	/// </summary>
-	void Start( MeshComponent[] meshes, ModelRenderer[] models, int now )
+	/// <summary>Read model meshes on the main thread and put one colour and geometric normal at each triangle index.</summary>
+	void Build( MeshComponent[] meshes, List<ModelRenderer> models )
 	{
 		var vertices = new List<Vector3>();
-		var triangleColours = new List<uint>();
+		var colours = new List<uint>();
+		var normals = mode == TraceMode.Hardware ? new List<Vector4>() : null;
+		var albedos = new Dictionary<Material, Vector3>();
 		var full = false;
 
 		void Add( Material material, Color tint, Transform transform, ReadOnlySpan<Vector3> points, int[] indices )
 		{
-			// Glass lets light through
-			if ( material?.Flags.IsTranslucent == true )
-				return;
+			if ( full || material?.Flags.IsTranslucent == true ) return;
 
-			var colour = Pack( Albedo( material ) * (Vector3)tint );
+			var albedo = new Vector3( 0.5f );
+			if ( material is not null && !albedos.TryGetValue( material, out albedo ) )
+				albedos[material] = albedo = BakedLightmap.MaterialColours( material ).Albedo;
+			var colour = Pack( albedo * (Vector3)tint );
 			for ( int i = 0; i + 2 < indices.Length; i += 3 )
 			{
-				if ( triangleColours.Count >= MaxTriangles )
+				if ( colours.Count == MaxTriangles )
 				{
 					full = true;
 					return;
 				}
 
-				vertices.Add( transform.PointToWorld( points[indices[i]] ) );
-				vertices.Add( transform.PointToWorld( points[indices[i + 1]] ) );
-				vertices.Add( transform.PointToWorld( points[indices[i + 2]] ) );
-				triangleColours.Add( colour );
+				var a = transform.PointToWorld( points[indices[i]] );
+				var b = transform.PointToWorld( points[indices[i + 1]] );
+				var c = transform.PointToWorld( points[indices[i + 2]] );
+				vertices.Add( a );
+				vertices.Add( b );
+				vertices.Add( c );
+				colours.Add( colour );
+				normals?.Add( new Vector4( Vector3.Cross( b - a, c - a ).Normal, 0 ) );
 			}
 		}
 
@@ -158,80 +209,124 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 		{
 			foreach ( var submesh in mesh.Mesh.Triangulate() )
 				Add( submesh.Material, mesh.Color, mesh.WorldTransform, Array.ConvertAll( submesh.Vertices, v => v.Position ), submesh.Indices );
+			if ( full ) break;
 		}
 
 		foreach ( var model in models )
 		{
+			if ( full ) break;
 			var draws = LightmapGeometry.Read( model.Model, model.BodyGroups, model.LightmapLod );
-			if ( draws is null )
-				continue;
+			if ( draws is null ) continue;
 
+			var materials = model.Model.Materials;
 			var swap = LightmapGeometry.MaterialSwap( model.Model, model.MaterialGroup );
 			foreach ( var draw in draws )
-				Add( model.MaterialOverride ?? swap( draw.Material ), model.Tint, model.WorldTransform, Array.ConvertAll( draw.Vertices, v => v.Position ), draw.Indices );
+			{
+				var slot = materials.IndexOf( draw.Material );
+				var material = model.MaterialOverride ?? (slot >= 0 ? model.Materials.GetOverride( slot ) : null) ?? swap( draw.Material );
+				Add( material, model.Tint, model.WorldTransform, Array.ConvertAll( draw.Vertices, v => v.Position ), draw.Indices );
+			}
 		}
 
-		if ( full && !warned )
+		if ( full && !warnedForTriangleLimit )
 		{
-			Log.Warning( $"Global illumination traces only the first {MaxTriangles:n0} triangles of the scene's static geometry off screen." );
-			warned = true;
+			Log.Warning( $"Global illumination traces only the first {MaxTriangles:n0} triangles of the scene geometry." );
+			warnedForTriangleLimit = true;
 		}
 
-		built = true;
-		signature = now;
-
-		// Nothing to trace: rays that leave the screen stay unanswered
-		if ( triangleColours.Count == 0 )
-		{
-			if ( on ) Scene.RenderAttributes.Set( "SplitRcScene", false );
-			on = false;
-			return;
-		}
-
-		var packed = triangleColours.ToArray();
-		building = Task.Run( () => new Built( new Bvh( CollectionsMarshal.AsSpan( vertices ) ), packed, now ) );
+		if ( colours.Count == 0 ) Publish( null );
+		else if ( normals is not null ) BuildHardware( vertices, colours, normals );
+		else building = new SoftwareBuild( Task.Run( () => new Bvh( CollectionsMarshal.AsSpan( vertices ) ) ), colours.ToArray() );
 	}
 
-	void Finish()
+	void BuildHardware( List<Vector3> positions, List<uint> colours, List<Vector4> normals )
 	{
-		var task = building;
+		var result = new Geometry();
+		try
+		{
+			result.Hardware = RenderHost.Current.Device.CreateRayTracingScene( CollectionsMarshal.AsSpan( positions ) );
+			result.Colours = new GpuBuffer<uint>( colours.Count, debugName: "SplitRcRayTracingColors" );
+			result.Colours.SetData( CollectionsMarshal.AsSpan( colours ) );
+			result.Normals = new GpuBuffer<Vector4>( normals.Count, debugName: "SplitRcRayTracingNormals" );
+			result.Normals.SetData( CollectionsMarshal.AsSpan( normals ) );
+		}
+		catch ( Exception ex )
+		{
+			result.Dispose();
+			Publish( null );
+			hardwareFailed = true;
+			Log.Warning( $"Global illumination couldn't prepare hardware ray queries: {ex.Message}" );
+			return;
+		}
+		Publish( result );
+	}
+
+	void FinishSoftwareBuild()
+	{
+		var completed = building;
 		building = null;
-
-		if ( !task.IsCompletedSuccessfully )
+		if ( !completed.Tree.IsCompletedSuccessfully )
 		{
-			Log.Warning( $"Global illumination couldn't build the scene's tree: {task.Exception?.GetBaseException().Message}" );
+			Publish( null );
+			Log.Warning( $"Global illumination couldn't build the scene's software BVH: {completed.Tree.Exception?.GetBaseException().Message}" );
 			return;
 		}
 
-		// The one before the last is bound by nothing now
-		retired?.Dispose();
-		retiredColours?.Dispose();
-		retired = bound;
-		retiredColours = colours;
-
-		var result = task.Result;
-		bound = result.Tree;
-		colours = new GpuBuffer<uint>( result.Colours.Length, debugName: "SplitRcTriangleColours" );
-		colours.SetData<uint>( result.Colours );
-
-		bound.Bind( Scene.RenderAttributes );
-		Scene.RenderAttributes.Set( "SplitRcTriangleColours", colours );
-		Scene.RenderAttributes.Set( "SplitRcScene", true );
-		on = true;
+		var result = new Geometry { Software = completed.Tree.Result };
+		try
+		{
+			result.Colours = new GpuBuffer<uint>( completed.Colours.Length, debugName: "SplitRcTriangleColours" );
+			result.Colours.SetData( completed.Colours.AsSpan() );
+			result.Software.Bind( Scene.RenderAttributes );
+		}
+		catch ( Exception ex )
+		{
+			result.Dispose();
+			Publish( null );
+			Log.Warning( $"Global illumination couldn't upload the scene's software BVH: {ex.Message}" );
+			return;
+		}
+		Publish( result );
 	}
 
-	Vector3 Albedo( Material material )
+	void AbandonSoftwareBuild()
 	{
-		if ( material is null )
-			return new Vector3( 0.5f );
-
-		if ( !albedos.TryGetValue( material, out var albedo ) )
-			albedos[material] = albedo = BakedLightmap.MaterialColours( material ).Albedo;
-
-		return albedo;
+		if ( building is null ) return;
+		_ = building.Tree.ContinueWith( task =>
+		{
+			if ( task.IsCompletedSuccessfully ) task.Result.Dispose();
+			else _ = task.Exception;
+		}, CancellationToken.None, TaskContinuationOptions.ExecuteSynchronously, TaskScheduler.Default );
+		building = null;
 	}
 
-	/// <summary>A triangle's colour as split_rc_cs unpacks it: eight bits each of red, green and blue.</summary>
+	void Publish( Geometry result )
+	{
+		var attributes = Scene?.RenderAttributes;
+		attributes?.Set( "SplitRcScene", result?.Software is not null );
+		attributes?.Set( "SplitRcRayTracingSceneEnabled", result?.Hardware is not null );
+		if ( attributes?.ManagedValues is { } managed )
+		{
+			managed.SetObject( "SplitRcTriangleColours", result?.Software is not null ? result.Colours : null );
+			if ( result?.Software is null )
+			{
+				managed.SetObject( "BvhNodes", null );
+				managed.SetObject( "BvhTriangles", null );
+			}
+			managed.SetObject( "SplitRcRayTracingScene", result?.Hardware );
+			managed.SetObject( "SplitRcRayTracingColors", result?.Hardware is not null ? result.Colours : null );
+			managed.SetObject( "SplitRcRayTracingNormals", result?.Normals );
+		}
+
+		// A rendered view may still hold copies of the old attributes while this update publishes the next set.
+		if ( bound is not null )
+		{
+			retired?.Dispose();
+			retired = bound;
+		}
+		bound = result;
+	}
+
 	static uint Pack( Vector3 colour )
 	{
 		static uint Channel( float value ) => (uint)(Math.Clamp( value, 0, 1 ) * 255 + 0.5f);

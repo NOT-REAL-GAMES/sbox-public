@@ -943,8 +943,9 @@ public sealed unsafe partial class Device
 
 		try
 		{
-			DeviceQueue from = null;
-			var latest = 0ul;
+			var buildQueue = list.RayTracingBuild.IsValid ? QueueFor( list.RayTracingBuild.Queue ) : null;
+			var from = buildQueue == queue ? null : buildQueue;
+			var latest = from is null ? 0ul : list.RayTracingBuild.Value;
 			foreach ( var wait in waits )
 			{
 				if ( !wait.IsValid ) continue;
@@ -1133,6 +1134,7 @@ public sealed unsafe partial class Device
 	public SyncPoint SubmitLater( CommandList list )
 	{
 		var queue = QueueFor( list.Queue );
+		if ( list.RayTracingBuild.IsValid && QueueFor( list.RayTracingBuild.Queue ) != queue ) return Submit( list );
 		lock ( queue.SubmitLock )
 		{
 			list.EndForSubmit();

@@ -53,8 +53,12 @@ Mode( Default );
 
 DynamicCombo( D_PASS, 0..13, Sys( ALL ) );
 
-// Whether the view has the scene's static geometry to trace the rays the screen can't answer against (PASS_TRACE)
-DynamicCombo( D_BVH, 0..1, Sys( ALL ) );
+// 0: screen space, 1: software BVH fallback, 2: hardware ray query
+DynamicCombo( D_TRACE_BACKEND, 0..2, Sys( ALL ) );
+DynamicComboRule( Requires1( D_TRACE_BACKEND, D_PASS == 10 ) );
+
+#define TRACE_SOFTWARE 1
+#define TRACE_RAY_QUERY 2
 
 // Each pixel's triangle's normal where the frame has them (IdsNormalsLayer), w 1 where the pixel has one
 Texture2D<float4> g_tIdsNormals < Attribute( "BorealisIdsNormals" ); SrgbRead( false ); >;
@@ -64,11 +68,15 @@ int g_nIdsNormals < Attribute( "BorealisIdsNormalsOn" ); Default( 0 ); >;
 	// The last frame as lit, sky included, the size of the view's target
 	Texture2D<float4> g_tRcHistory < Attribute( "SplitRcHistory" ); SrgbRead( false ); >;
 
-	#if D_BVH
+	#if D_TRACE_BACKEND == TRACE_SOFTWARE
 		#include "sbox/classes/bvh.slangh"
 
 		// A colour for each of the tree's triangles: eight bits each of red, green and blue (GlobalIlluminationSceneSystem)
 		StructuredBuffer<uint> g_RcTriangleColours < Attribute( "SplitRcTriangleColours" ); >;
+	#elif D_TRACE_BACKEND == TRACE_RAY_QUERY
+		RaytracingAccelerationStructure g_RcRayTracingScene : register( t0, space3 );
+		StructuredBuffer<float4> g_RcRayTracingNormals < Attribute( "SplitRcRayTracingNormals" ); >;
+		StructuredBuffer<uint> g_RcRayTracingColors < Attribute( "SplitRcRayTracingColors" ); >;
 	#endif
 #endif
 
@@ -440,7 +448,7 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 	// March a ray through the depth chain, as ScreenSpace::Trace (sbox/classes/screen_space_trace.slangh) does, but answer
 	// how far the ray got and why it stopped: a surface it hit, the sky, or somewhere the screen can't say what's there
 	// (off its edge, behind something, in front of the near plane).
-	RcTrace RcScreenTrace( float3 vPositionWs, float3 vDirectionWs )
+	RcTrace RcScreenTrace( float3 vPositionWs, float3 vDirectionWs, float flMaxDistance = 1e30 )
 	{
 		RcTrace result;
 		result.Kind = RC_TRACE_UNKNOWN;
@@ -470,6 +478,15 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 
 		float3 vOrigin = float3( ( vNdc.xy * float2( 0.5, -0.5 ) + 0.5 ) * vScreenSize, vNdc.z );
 		float flLimit = vDirection.z == 0 ? 1e30 : ( ( vDirection.z > 0 ? 1 : 0 ) - vOrigin.z ) / vDirection.z;
+		// A known world hit bounds the search for closer visible geometry, if the hit is in front of the camera.
+		float flRayEnd = 1e30;
+		if ( flMaxDistance < 1e29 )
+		{
+			float flEndW = vClip.w + vClipDirection.w * flMaxDistance;
+			if ( flEndW > 0 )
+				flRayEnd = ( flMaxDistance / flEndW ) * flPixelSpeed;
+		}
+
 		// Skip only the source pixel; the epsilon is in pixels, not a fraction of a coarse cell
 		float t = RcCellExit( vOrigin.xy, vDirection.xy, 1 ) + 0.001;
 		int nMip = 0;
@@ -477,6 +494,12 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 		[loop]
 		for ( uint i = 0; i < RC_TRACE_STEPS; i++ )
 		{
+			if ( t >= flRayEnd )
+			{
+				result.Distance = flMaxDistance;
+				return result;
+			}
+
 			float3 vPos = vOrigin + vDirection * t;
 			if ( !all( vPos.xy >= 0 ) || !all( vPos.xy < vScreenSize ) )
 			{
@@ -511,7 +534,7 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 			}
 
 			float flExit = t + RcCellExit( vPos.xy, vDirection.xy, flCellSize );
-			float flEnd = min( flExit, flLimit );
+			float flEnd = min( min( flExit, flLimit ), flRayEnd );
 			float flSurfaceZ = Depth::Normalize( g_tDepthChain.Load( int3( vCell, nMip ) ).y );
 
 			// Reverse Z: skip only when the whole segment is in front of the nearest depth
@@ -524,7 +547,7 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 				}
 
 				float flHitT = vPos.z <= flSurfaceZ ? t : ( flSurfaceZ - vOrigin.z ) / vDirection.z;
-				if ( flHitT < flExit && flHitT < flLimit )
+				if ( flHitT < flEnd )
 				{
 					float3 vHit = vOrigin + vDirection * flHitT;
 					float flSurfaceDepth = Depth::Linearize( flSurfaceZ, vHit.xy );
@@ -559,6 +582,29 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 		return result;
 	}
 
+	// One ray can only deposit so much (RC_RADIANCE_MAX).
+	float3 RcLimitRadiance( float3 vColor )
+	{
+		return vColor * min( 1.0, RC_RADIANCE_MAX / max( max( vColor.r, max( vColor.g, vColor.b ) ), 1e-6 ) );
+	}
+
+	bool RcSampleHistory( float2 vLastPixel, out float3 vRadiance )
+	{
+		vRadiance = 0;
+		float2 vLastUv = vLastPixel * g_vInvViewportSize;
+		if ( !all( vLastUv >= 0 ) || !all( vLastUv < 1 ) )
+			return false;
+
+		uint nWidth, nHeight;
+		g_tRcHistory.GetDimensions( nWidth, nHeight );
+		float3 vColor = g_tRcHistory.SampleLevel( g_sBilinearClamp, ( vLastPixel + g_vViewportOffset ) / float2( nWidth, nHeight ), 0 ).rgb;
+
+		// Overbright history is Inf in half float.
+		vColor = select( isnan( vColor ), 0.0f, clamp( vColor, 0.0f, 65504.0f ) );
+		vRadiance = RcLimitRadiance( vColor );
+		return true;
+	}
+
 	// The radiance a ray ends on, from the last lit frame: where its hit was then, or where its direction was for the sky.
 	// False where that frame doesn't show it.
 	bool RcRadiance( RcTrace trace, float3 vDirectionWs, out float3 vRadiance )
@@ -584,21 +630,18 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 			vLastPixel = vLastSs.xy;
 		}
 
-		float2 vLastUv = vLastPixel * g_vInvViewportSize;
-		if ( !all( vLastUv >= 0 ) || !all( vLastUv < 1 ) )
-			return false;
-
-		uint nWidth, nHeight;
-		g_tRcHistory.GetDimensions( nWidth, nHeight );
-		float3 vColor = g_tRcHistory.SampleLevel( g_sBilinearClamp, ( vLastPixel + g_vViewportOffset ) / float2( nWidth, nHeight ), 0 ).rgb;
-
-		// Overbright history is Inf in half float; and one ray can only deposit so much (RC_RADIANCE_MAX)
-		vColor = select( isnan( vColor ), 0.0f, clamp( vColor, 0.0f, 65504.0f ) );
-		vRadiance = vColor * min( 1.0, RC_RADIANCE_MAX / max( max( vColor.r, max( vColor.g, vColor.b ) ), 1e-6 ) );
-		return true;
+		return RcSampleHistory( vLastPixel, vRadiance );
 	}
 
-	#if D_BVH
+	#if D_TRACE_BACKEND != 0
+		float3 RcLitAlbedo( uint nColour, float3 vLight )
+		{
+			float3 vAlbedo = float3( nColour & 255u, ( nColour >> 8 ) & 255u, ( nColour >> 16 ) & 255u ) * ( 1.0 / 255.0 );
+			return RcLimitRadiance( max( vAlbedo * vLight, 0.0 ) );
+		}
+	#endif
+
+	#if D_TRACE_BACKEND == TRACE_SOFTWARE
 		// Carry on through the scene's static geometry where the screen stopped knowing (the paper's rays are all traced
 		// against the scene). What the ray hits is lit by the sun, if nothing static is in the sun's way, and the ambient
 		// light: one bounce, of those two lights only. A ray that hits nothing has left the scene: every cascade but the
@@ -626,13 +669,104 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 			if ( flSun > 0 && any( g_Rc.SunColor.rgb > 0 ) && !Bvh::Occluded( vHitWs, g_Rc.Sun.xyz, flReach ) )
 				vLight += g_Rc.SunColor.rgb * flSun;
 
-			uint nColour = g_RcTriangleColours[hit.Id];
-			float3 vAlbedo = float3( nColour & 255u, ( nColour >> 8 ) & 255u, ( nColour >> 16 ) & 255u ) * ( 1.0 / 255.0 );
-			float3 vColor = max( vAlbedo * vLight, 0.0 );
-
 			trace.Kind = RC_TRACE_HIT;
 			trace.Distance = flStart + hit.Distance;
-			vRadiance = vColor * min( 1.0, RC_RADIANCE_MAX / max( max( vColor.r, max( vColor.g, vColor.b ) ), 1e-6 ) );
+			vRadiance = RcLitAlbedo( g_RcTriangleColours[hit.Id], vLight );
+		}
+	#elif D_TRACE_BACKEND == TRACE_RAY_QUERY
+		RayDesc RcRayDesc( float3 vOriginWs, float3 vDirectionWs )
+		{
+			RayDesc ray;
+			ray.Origin = vOriginWs;
+			ray.Direction = vDirectionWs;
+			ray.TMin = 0;
+			ray.TMax = g_Rc.Sun.w;
+			return ray;
+		}
+
+		bool RcRayQueryOccluded( float3 vOriginWs, float3 vDirectionWs )
+		{
+			RayQuery<RAY_FLAG_FORCE_OPAQUE | RAY_FLAG_ACCEPT_FIRST_HIT_AND_END_SEARCH> query;
+			query.TraceRayInline( g_RcRayTracingScene, 0, 0xff, RcRayDesc( vOriginWs, vDirectionWs ) );
+			while ( query.Proceed() ) {}
+			return query.CommittedStatus() == COMMITTED_TRIANGLE_HIT;
+		}
+
+		// History at the projected hit is valid only if the corresponding current depth is the visible surface.
+		bool RcVisibleHit( float3 vPositionWs, out float2 vPixel )
+		{
+			vPixel = 0;
+			float4 vClip = Position4WsToPs( float4( vPositionWs, 1 ) );
+			if ( vClip.w <= 0 || vClip.z <= 0 || vClip.z >= vClip.w )
+				return false;
+
+			float3 vNdc = vClip.xyz / vClip.w;
+			vPixel = ( vNdc.xy * float2( 0.5, -0.5 ) + 0.5 ) * g_vViewportSize;
+			if ( !all( vPixel >= 0 ) || !all( vPixel < g_vViewportSize ) )
+				return false;
+
+			float flDepth = Depth::Normalize( g_tDepthChain.Load( int3( vPixel, 0 ) ).y );
+			if ( flDepth <= 0 )
+				return false;
+
+			float flViewDepth = Depth::Linearize( flDepth, vPixel );
+			float flHitDepth = Depth::Linearize( vNdc.z, vPixel );
+			return abs( flViewDepth - flHitDepth ) <= max( 2.0 * RC_RAY_BIAS, flViewDepth * 0.002 );
+		}
+
+		RcTrace RcRayQueryTrace( float3 vOriginWs, float3 vDirectionWs, float flIntervalStart, out float3 vRadiance )
+		{
+			vRadiance = 0;
+			RayQuery<RAY_FLAG_FORCE_OPAQUE> query;
+			query.TraceRayInline( g_RcRayTracingScene, 0, 0xff, RcRayDesc( vOriginWs, vDirectionWs ) );
+			while ( query.Proceed() ) {}
+
+			if ( query.CommittedStatus() != COMMITTED_TRIANGLE_HIT )
+			{
+				RcTrace screen = RcScreenTrace( vOriginWs, vDirectionWs );
+				if ( screen.Kind == RC_TRACE_UNKNOWN )
+					screen.Distance = 1e29;
+				else if ( !RcRadiance( screen, vDirectionWs, vRadiance ) )
+					screen.Kind = RC_TRACE_UNKNOWN;
+				return screen;
+			}
+
+			RcTrace trace;
+			trace.Kind = RC_TRACE_HIT;
+			trace.Distance = query.CommittedRayT();
+			trace.Pixel = 0;
+			if ( trace.Distance < flIntervalStart )
+				return trace;
+
+			// The scene is static. A nearer visible object can stop its ray, but a screen march can't shade a hidden hit.
+			uint nPrimitive = query.CommittedPrimitiveIndex();
+			float3 vHitWs = vOriginWs + vDirectionWs * trace.Distance;
+			if ( g_Rc.Limits.w != 0 )
+			{
+				float flCloser = max( trace.Distance - RC_RAY_BIAS, 0 );
+				RcTrace screen = RcScreenTrace( vOriginWs, vDirectionWs, flCloser );
+				if ( screen.Kind == RC_TRACE_HIT && screen.Distance < flCloser
+					&& RcVisibleHit( vOriginWs + vDirectionWs * screen.Distance, screen.Pixel )
+					&& RcRadiance( screen, vDirectionWs, vRadiance ) )
+					return screen;
+
+				if ( RcVisibleHit( vHitWs, trace.Pixel ) )
+				{
+					float3 vLastSs = Motion::GetFromWorldPosition( vHitWs );
+					if ( vLastSs.z >= 0 && vLastSs.z < 1 && RcSampleHistory( vLastSs.xy, vRadiance ) )
+						return trace;
+				}
+			}
+
+			float3 vNormal = g_RcRayTracingNormals[nPrimitive].xyz;
+			float3 vHitNormal = dot( vNormal, vDirectionWs ) > 0 ? -vNormal : vNormal;
+			float3 vLight = g_Rc.Ambient.rgb;
+			float flSun = dot( vHitNormal, g_Rc.Sun.xyz );
+			if ( flSun > 0 && any( g_Rc.SunColor.rgb > 0 ) && !RcRayQueryOccluded( vHitWs + vHitNormal * RC_RAY_BIAS, g_Rc.Sun.xyz ) )
+				vLight += g_Rc.SunColor.rgb * flSun;
+
+			vRadiance = RcLitAlbedo( g_RcRayTracingColors[nPrimitive], vLight );
+			return trace;
 		}
 	#endif
 
@@ -664,18 +798,23 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 		}
 
 		float3 vOriginWs = vPositionWs + vNormalWs * RC_RAY_BIAS;
-		RcTrace trace = RcScreenTrace( vOriginWs, vDirectionWs );
+		float flIntervalStart = RcIntervalStart( nLod );
 		float3 vRadiance = 0;
-		if ( trace.Kind != RC_TRACE_UNKNOWN && !RcRadiance( trace, vDirectionWs, vRadiance ) )
-			trace.Kind = RC_TRACE_UNKNOWN;
+		#if D_TRACE_BACKEND == TRACE_RAY_QUERY
+			RcTrace trace = RcRayQueryTrace( vOriginWs, vDirectionWs, flIntervalStart, vRadiance );
+		#else
+			RcTrace trace = RcScreenTrace( vOriginWs, vDirectionWs );
+			if ( trace.Kind != RC_TRACE_UNKNOWN && !RcRadiance( trace, vDirectionWs, vRadiance ) )
+				trace.Kind = RC_TRACE_UNKNOWN;
 
-		#if D_BVH
-			if ( trace.Kind == RC_TRACE_UNKNOWN )
-				RcSceneTrace( vOriginWs, vDirectionWs, trace, vRadiance );
+			#if D_TRACE_BACKEND == TRACE_SOFTWARE
+				if ( trace.Kind == RC_TRACE_UNKNOWN )
+					RcSceneTrace( vOriginWs, vDirectionWs, trace, vRadiance );
+			#endif
 		#endif
 
 		// Nearer than cascade 0 starts: cascade -1's to find, at every pixel (section 7.1)
-		if ( trace.Distance < RcIntervalStart( nLod ) )
+		if ( trace.Distance < flIntervalStart )
 			return;
 
 		// Split the ray (section 5): every cascade whose interval it crossed learns that it is clear there, the one it

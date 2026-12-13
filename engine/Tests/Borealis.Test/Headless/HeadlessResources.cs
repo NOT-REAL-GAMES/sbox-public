@@ -131,6 +131,8 @@ internal sealed class HeadlessParameters : ShaderParameters
 	public override void Set( StringToken name, Matrix value ) => Store( name, value );
 	public override void Set( StringToken name, GpuTexture value, int mip = -1 ) => Store( name, value );
 	public override void Set( StringToken name, GpuBuffer value ) => Store( name, value );
+
+	public override void SetRayTracingScene( GpuRayTracingScene scene ) => Store( GpuRayTracingScene.BindingName, scene );
 	public override void SetData<T>( StringToken name, in T value ) => Store( name, value );
 	public override void SetData( StringToken name, ReadOnlySpan<byte> data ) => Store( name, data.ToArray() );
 

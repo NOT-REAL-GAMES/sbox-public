@@ -1685,4 +1685,145 @@ internal unsafe struct VkPipelineExecutableStatisticKHR
 	public ulong value;
 }
 
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkPhysicalDeviceRayQueryFeaturesKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint rayQuery;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkPhysicalDeviceAccelerationStructureFeaturesKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint accelerationStructure;
+	public uint accelerationStructureCaptureReplay;
+	public uint accelerationStructureIndirectBuild;
+	public uint accelerationStructureHostCommands;
+	public uint descriptorBindingAccelerationStructureUpdateAfterBind;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkPhysicalDeviceAccelerationStructurePropertiesKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public ulong maxGeometryCount;
+	public ulong maxInstanceCount;
+	public ulong maxPrimitiveCount;
+	public uint maxPerStageDescriptorAccelerationStructures;
+	public uint maxPerStageDescriptorUpdateAfterBindAccelerationStructures;
+	public uint maxDescriptorSetAccelerationStructures;
+	public uint maxDescriptorSetUpdateAfterBindAccelerationStructures;
+	public uint minAccelerationStructureScratchOffsetAlignment;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureCreateInfoKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint createFlags;
+	public ulong buffer;
+	public ulong offset;
+	public ulong size;
+	public int type;
+	public ulong deviceAddress;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureDeviceAddressInfoKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public ulong accelerationStructure;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureGeometryTrianglesDataKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public VkFormat vertexFormat;
+	public ulong vertexData;
+	public ulong vertexStride;
+	public uint maxVertex;
+	public int indexType;
+	public ulong indexData;
+	public ulong transformData;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureGeometryInstancesDataKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint arrayOfPointers;
+	public ulong data;
+}
+
+// Only triangles and instances are used. Triangles are the largest member of the native union.
+[StructLayout( LayoutKind.Explicit )]
+internal struct VkAccelerationStructureGeometryDataKHR
+{
+	[FieldOffset( 0 )] public VkAccelerationStructureGeometryTrianglesDataKHR triangles;
+	[FieldOffset( 0 )] public VkAccelerationStructureGeometryInstancesDataKHR instances;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureGeometryKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public int geometryType;
+	public VkAccelerationStructureGeometryDataKHR geometry;
+	public uint flags;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureBuildGeometryInfoKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public int type;
+	public uint flags;
+	public int mode;
+	public ulong srcAccelerationStructure;
+	public ulong dstAccelerationStructure;
+	public uint geometryCount;
+	public VkAccelerationStructureGeometryKHR* pGeometries;
+	public VkAccelerationStructureGeometryKHR** ppGeometries;
+	public ulong scratchData;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkAccelerationStructureBuildSizesInfoKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public ulong accelerationStructureSize;
+	public ulong updateScratchSize;
+	public ulong buildScratchSize;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal struct VkAccelerationStructureBuildRangeInfoKHR
+{
+	public uint primitiveCount;
+	public uint primitiveOffset;
+	public uint firstVertex;
+	public uint transformOffset;
+}
+
+[StructLayout( LayoutKind.Sequential )]
+internal unsafe struct VkWriteDescriptorSetAccelerationStructureKHR
+{
+	public VkStructureType sType;
+	public void* pNext;
+	public uint accelerationStructureCount;
+	public ulong* pAccelerationStructures;
+}
+
 #pragma warning restore CS0649

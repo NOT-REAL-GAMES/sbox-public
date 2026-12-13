@@ -13,6 +13,8 @@ internal static class Spirv
 {
 	const int OpName = 5, OpTypeImage = 25, OpTypeSampler = 26, OpTypeSampledImage = 27, OpTypeArray = 28, OpTypeRuntimeArray = 29;
 	const int OpTypeStruct = 30, OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpDecorate = 71;
+	const int OpTypeAccelerationStructure = 5341;
+	const int RayTracingSet = 3, RayTracingSceneBinding = 46; // ShaderAbi, t0 in space3
 	const int DecorationSpecId = 1, DecorationBufferBlock = 3, DecorationBuiltIn = 11, DecorationLocation = 30, DecorationBinding = 33, DecorationDescriptorSet = 34;
 	const int StorageUniformConstant = 0, StorageInput = 1, StorageUniform = 2, StoragePushConstant = 9, StorageBuffer = 12;
 
@@ -43,7 +45,7 @@ internal static class Spirv
 					if ( !decorations.TryGetValue( words[i + 1], out var set ) ) decorations[words[i + 1]] = set = new();
 					set[(int)words[i + 2]] = count > 3 ? words[i + 3] : 1;
 					break;
-				case OpTypeImage or OpTypeSampler or OpTypeSampledImage or OpTypeArray or OpTypeRuntimeArray or OpTypeStruct or OpTypePointer:
+				case OpTypeImage or OpTypeSampler or OpTypeSampledImage or OpTypeArray or OpTypeRuntimeArray or OpTypeStruct or OpTypePointer or OpTypeAccelerationStructure:
 					types[words[i + 1]] = (op, i + 2);
 					break;
 				case OpConstant:
@@ -109,6 +111,9 @@ internal static class Spirv
 				case OpTypeSampler:
 					kind = BindingKind.Sampler;
 					break;
+				// The renderer supplies this descriptor separately from the shader's regular attributes.
+				case OpTypeAccelerationStructure when descriptorSet == RayTracingSet && binding == RayTracingSceneBinding && arrayCount == 1 && storage == StorageUniformConstant:
+					continue;
 				default:
 					throw new InvalidDataException( $"SPIR-V binding {descriptorSet}.{binding} of a type the compiler doesn't describe (op {elementOp})" );
 			}

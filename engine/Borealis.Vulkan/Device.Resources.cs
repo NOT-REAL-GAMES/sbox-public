@@ -22,7 +22,7 @@ internal struct BufferRecord
 	/// <summary>Its slot in the bindless raw buffer array plus one, or 0 when it isn't there.</summary>
 	public int BindlessSlot;
 
-	/// <summary>Never moved (<see cref="Device.RelocateDraining"/>): the device's own, whose Vulkan buffer is written where nothing tracks it.</summary>
+	/// <summary>Never moved (<see cref="Device.RelocateDraining"/>): the Vulkan buffer or its address is used outside the tracked bindings.</summary>
 	public bool Pinned;
 }
 
@@ -262,11 +262,13 @@ public sealed unsafe partial class Device
 	/// Create a buffer. <see cref="MemoryLocation.Upload"/> and <see cref="MemoryLocation.Readback"/> buffers stay mapped
 	/// (<see cref="Map"/>).
 	/// </summary>
-	public BufferHandle CreateBuffer( in BufferInfo info )
+	public BufferHandle CreateBuffer( in BufferInfo info ) => CreateBufferWithUsage( info, 0, pinned: false );
+
+	BufferHandle CreateBufferWithUsage( in BufferInfo info, uint nativeUsage, bool pinned )
 	{
 		ArgumentOutOfRangeException.ThrowIfLessThan( info.Size, 1 );
 
-		uint usage = Bindings.Vk.BufferTransferSrc | Bindings.Vk.BufferTransferDst;
+		uint usage = Bindings.Vk.BufferTransferSrc | Bindings.Vk.BufferTransferDst | nativeUsage;
 		if ( (info.Usage & BufferUsage.Vertex) != 0 ) usage |= Bindings.Vk.BufferVertex;
 		if ( (info.Usage & BufferUsage.Index) != 0 ) usage |= Bindings.Vk.BufferIndex;
 		if ( (info.Usage & BufferUsage.Uniform) != 0 ) usage |= Bindings.Vk.BufferUniform;
@@ -308,7 +310,7 @@ public sealed unsafe partial class Device
 			}
 
 			SetName( VkObjectType.Buffer, buffer, info.Name );
-			var (index, generation) = Buffers.Add( new BufferRecord { Buffer = buffer, Memory = memory, Size = info.Size, Usage = info.Usage, Location = info.Memory, Name = info.Name, Stride = info.Stride } );
+			var (index, generation) = Buffers.Add( new BufferRecord { Buffer = buffer, Memory = memory, Size = info.Size, Usage = info.Usage, Location = info.Memory, Name = info.Name, Stride = info.Stride, Pinned = pinned } );
 			var handle = new BufferHandle( index, generation );
 			Allocator.SetOwner( memory, OwnerOf( handle ) );
 			return handle;
@@ -1078,6 +1080,7 @@ public sealed unsafe partial class Device
 		BindingType.SampledTexture => VkDescriptorType.SampledImage,
 		BindingType.StorageTexture => VkDescriptorType.StorageImage,
 		BindingType.UniformBufferDynamic => VkDescriptorType.UniformBufferDynamic,
+		BindingType.AccelerationStructure => VkDescriptorType.AccelerationStructureKhr,
 		_ => VkDescriptorType.Sampler,
 	};
 
@@ -1767,6 +1770,7 @@ public sealed unsafe partial class Device
 		Task[] destroying;
 		lock ( moduleDestroys ) destroying = [.. moduleDestroys];
 		Task.WaitAll( destroying );
+		DestroyRayTracingScenes();
 		DestroyBindingSetPools();
 		var pipelines = Pipelines.All();
 		foreach ( var record in pipelines )

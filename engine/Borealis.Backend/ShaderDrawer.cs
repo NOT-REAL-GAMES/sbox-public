@@ -1878,9 +1878,9 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// <see cref="Dispatch(CommandList, ShaderFile, ShaderAttributes, int, int, int, string)"/> with the variant already found
 	/// (<see cref="Variant"/>), for a caller that needed it first.
 	/// </summary>
-	internal bool Dispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes, int x, int y, int z )
+	internal bool Dispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes, int x, int y, int z, RayTracingScene rayTracingScene = null )
 	{
-		if ( variant?.Compute?.Bytecode is null || !BindForDispatch( list, variant, attributes ) ) return false;
+		if ( variant?.Compute?.Bytecode is null || !BindForDispatch( list, variant, attributes, rayTracingScene ) ) return false;
 		var (gx, gy, gz) = variant.Compute.Bytecode.ThreadGroupSize;
 		gx = Math.Max( gx, 1 );
 		gy = Math.Max( gy, 1 );
@@ -1911,8 +1911,11 @@ public sealed partial class ShaderDrawer : IDisposable
 	}
 
 	// Bind a dispatch's pipeline and resources; a pipeline a builder is making is waited for
-	bool BindForDispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes )
+	bool BindForDispatch( CommandList list, ShaderVariant variant, ShaderAttributes attributes, RayTracingScene rayTracingScene = null )
 	{
+		var rayQueries = variant.Compute.Reflection.UsesRayTracingScene;
+		if ( rayQueries && (rayTracingScene is null || !gpu.SupportsRayQueries) ) return false;
+
 		if ( CheckBindings ) Checks.Check( variant, attributes );
 		if ( MaterialObjects )
 		{
@@ -1926,6 +1929,7 @@ public sealed partial class ShaderDrawer : IDisposable
 			if ( cache.PassSpace >= materialObject.Layout.ImmediateBytes )
 			{
 				BindObject( list, materialObject, attributes, default );
+				if ( rayQueries ) list.SetRayTracingScene( rayTracingScene );
 				return true;
 			}
 
@@ -1934,6 +1938,7 @@ public sealed partial class ShaderDrawer : IDisposable
 
 		list.SetPipeline( ComputePipeline( variant, null ) );
 		Bind( list, variant, attributes, default );
+		if ( rayQueries ) list.SetRayTracingScene( rayTracingScene );
 		return true;
 	}
 
@@ -1950,7 +1955,7 @@ public sealed partial class ShaderDrawer : IDisposable
 	{
 		if ( sets is null && computePipelines.TryGetValue( variant, out var cached ) ) return cached;
 
-		var pipeline = gpu.CreateComputePipeline( ComputeInfo( variant, sets ) );
+		var pipeline = gpu.CreateComputePipeline( ComputeInfo( gpu, variant, sets ) );
 		if ( sets is null ) computePipelines[variant] = pipeline;
 		return pipeline;
 	}
@@ -1960,14 +1965,24 @@ public sealed partial class ShaderDrawer : IDisposable
 	/// <paramref name="sets"/> or (null) the variant's own, as a dispatch by reflection binds them. What
 	/// <see cref="Device.QueueComputePipeline"/> is given to make one ahead.
 	/// </summary>
-	internal static ComputePipelineInfo ComputeInfo( ShaderVariant variant, BindingLayoutHandle[] sets = null ) => new()
+	internal static ComputePipelineInfo ComputeInfo( Device gpu, ShaderVariant variant, BindingLayoutHandle[] sets = null )
 	{
-		Shader = variant.Compute.Module,
-		Entry = variant.Compute.Bytecode.EntryPoint( ShaderProgramType.Compute ),
-		Constants = variant.Compute.Constants,
-		Sets = sets ?? variant.Sets,
-		Name = variant.ToString(),
-	};
+		sets ??= variant.Sets;
+		if ( variant.Compute.Reflection.UsesRayTracingScene )
+		{
+			sets = (BindingLayoutHandle[])sets.Clone();
+			sets[ShaderAbi.RaytracingSet] = gpu.RayTracingSceneLayout;
+		}
+
+		return new ComputePipelineInfo
+		{
+			Shader = variant.Compute.Module,
+			Entry = variant.Compute.Bytecode.EntryPoint( ShaderProgramType.Compute ),
+			Constants = variant.Compute.Constants,
+			Sets = sets,
+			Name = variant.ToString(),
+		};
+	}
 
 	/// <summary>
 	/// The depth range draws map to, 0 to 1 by default: a frame's own where drawing lands inside it (a custom object in one of

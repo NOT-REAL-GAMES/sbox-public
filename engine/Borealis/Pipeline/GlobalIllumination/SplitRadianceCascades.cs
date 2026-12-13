@@ -7,9 +7,9 @@ namespace Borealis;
 /// rays from the view's visible surfaces that are split into each cascade's interval, merged from the last cascade down,
 /// and gathered at every pixel. After Freeman, Sannikov and Pitt-Francis, "Split Radiance Cascades: Real-Time Global
 /// Illumination via Sparse Radiance Probes" (arXiv 2607.20384).
-/// The passes are <c>passes/lighting/split_rc_cs.shader</c>'s, whose layout <see cref="SplitRcMath"/> mirrors. The paper traces
-/// its rays against the scene; these march the depth chain and read the last lit frame, so light that isn't on screen is
-/// left to the ambient light a surface already had (the result's alpha).
+/// The passes are <c>passes/lighting/split_rc_cs.shader</c>'s, whose layout <see cref="SplitRcMath"/> mirrors. Rays use
+/// the scene's geometry when available and the last lit frame for radiance from visible surfaces. The result's alpha
+/// controls how much existing surface ambient light is kept where probe coverage is incomplete.
 /// </summary>
 internal sealed class SplitRadianceCascades : IDisposable
 {
@@ -51,10 +51,17 @@ internal sealed class SplitRadianceCascades : IDisposable
 		Resolve,
 	}
 
+	enum TraceBackend
+	{
+		Screen,
+		Software,
+		RayQuery,
+	}
+
 	static GpuMaterial Compute => RenderHost.Current.Device.PassMaterial( GpuPassMaterial.SplitRc );
 
 	static readonly StringToken PassCombo = new( "D_PASS" );
-	static readonly StringToken SceneCombo = new( "D_BVH" );
+	static readonly StringToken TraceBackendCombo = new( "D_TRACE_BACKEND" );
 	static readonly StringToken ConstantsName = new( "SplitRcConstants" );
 	static readonly StringToken HashName = new( "SplitRcHash" );
 	static readonly StringToken ProbesName = new( "SplitRcProbes" );
@@ -97,9 +104,10 @@ internal sealed class SplitRadianceCascades : IDisposable
 	GpuTexture atlas, output, history;
 
 	GlobalIlluminationSettings settings;
+	TraceBackend traceBackend;
 	float spacing, lodDistance;
 
-	// The probes hold nothing yet, or what they hold is for another grid
+	// The probes hold nothing yet, or what they hold is for another grid or trace backend
 	bool reset;
 
 	// Frames lit, from 1: a probe's record names the last that used it. And the frame the history is of, 0 for none
@@ -152,6 +160,17 @@ internal sealed class SplitRadianceCascades : IDisposable
 		WarmUp();
 		settings = wanted;
 		EnsureProbes( Math.Clamp( wanted.Quality, 0, 2 ) );
+
+		var view = frame.View;
+		var backend = wanted.RayTracing && view.GlobalIlluminationRayTracingScene is not null ? TraceBackend.RayQuery
+			: wanted.OffScreen && view.GlobalIlluminationScene ? TraceBackend.Software
+			: TraceBackend.Screen;
+		if ( backend != traceBackend )
+		{
+			traceBackend = backend;
+			reset = true;
+			historyFrame = 0;
+		}
 
 		// Denser probes with the pools that hold them: the probes on screen go with the square of this
 		var probeSpacing = Math.Clamp( wanted.ProbeSpacing, 0.25f, 4096.0f );
@@ -241,8 +260,6 @@ internal sealed class SplitRadianceCascades : IDisposable
 		// What a ray traced through the scene's geometry finds its hit lit by: the world's sun and ambient light
 		var world = frame.World.Lighting;
 		var ambient = view.AmbientLight ?? world.AmbientColor;
-		var traceScene = settings.OffScreen && view.GlobalIlluminationScene;
-
 		constants = new Constants
 		{
 			Grid = new Vector4( spacing, lodDistance, RayLength, LodOverlap ),
@@ -312,11 +329,16 @@ internal sealed class SplitRadianceCascades : IDisposable
 		for ( int cascade = top; cascade >= 1; cascade-- ) ok &= Linear( rc, material, parameters, Pass.OffsetsDown, cascade, pools[cascade] );
 		rc.EndGpuScope( scope );
 
-		// The rays, through the scene's own geometry where the view has it and the screen can't say
+		// The trace backend needs this scene only for the ray-query variant.
 		scope = rc.BeginGpuScope( "Split RC Trace" );
-		parameters.SetCombo( SceneCombo, traceScene ? 1 : 0 );
-		ok &= Grid( rc, material, parameters, Pass.Trace, raysX, raysY );
-		parameters.SetCombo( SceneCombo, 0 );
+		parameters.SetCombo( TraceBackendCombo, (int)traceBackend );
+		if ( traceBackend == TraceBackend.RayQuery )
+			parameters.SetRayTracingScene( view.GlobalIlluminationRayTracingScene );
+		var traced = Grid( rc, material, parameters, Pass.Trace, raysX, raysY );
+		parameters.SetCombo( TraceBackendCombo, (int)TraceBackend.Screen );
+		if ( !traced && traceBackend != TraceBackend.Screen )
+			traced = Grid( rc, material, parameters, Pass.Trace, raysX, raysY );
+		ok &= traced;
 		rc.EndGpuScope( scope );
 
 		scope = rc.BeginGpuScope( "Split RC Merge" );

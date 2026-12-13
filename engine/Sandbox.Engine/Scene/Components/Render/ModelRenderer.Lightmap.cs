@@ -23,7 +23,10 @@ public partial class ModelRenderer
 	/// <summary>
 	/// Only a model that stays put and keeps its shape is in a bake.
 	/// </summary>
-	internal bool IsBaked => this is not SkinnedModelRenderer && GameObject.IsStatic && !_hasActiveDeformations && Model is not null && Model.HasRenderMeshes();
+	internal bool IsBaked => GameObject.IsStatic && HasRigidRenderMeshes;
+
+	/// <summary>Whether the model can be read as rigid geometry for a bake or scene ray queries.</summary>
+	internal bool HasRigidRenderMeshes => this is not SkinnedModelRenderer && !_hasActiveDeformations && Model is not null && Model.HasRenderMeshes();
 
 	/// <summary>
 	/// A baked model whose materials can all sample a lightmap. Any other only casts shadows into it.

@@ -57,11 +57,15 @@ public sealed partial class SpirvReflection
 	/// </summary>
 	public bool ReadsDrawIds { get; }
 
-	SpirvReflection( List<SpirvBinding> bindings, List<SpirvInput> inputs, List<SpirvInput> outputs, List<string> entryPoints, List<uint> specialization, List<SpirvBlock> blocks, bool discards, bool readsInstanceIndex, bool readsDrawIds )
+	/// <summary>Whether the shader reads the scene acceleration structure at the reserved binding.</summary>
+	public bool UsesRayTracingScene { get; }
+
+	SpirvReflection( List<SpirvBinding> bindings, List<SpirvInput> inputs, List<SpirvInput> outputs, List<string> entryPoints, List<uint> specialization, List<SpirvBlock> blocks, bool discards, bool readsInstanceIndex, bool readsDrawIds, bool usesRayTracingScene )
 	{
 		Discards = discards;
 		ReadsInstanceIndex = readsInstanceIndex;
 		ReadsDrawIds = readsDrawIds;
+		UsesRayTracingScene = usesRayTracingScene;
 		Bindings = bindings;
 		Inputs = inputs;
 		Outputs = outputs;
@@ -73,6 +77,7 @@ public sealed partial class SpirvReflection
 	const int OpEntryPoint = 15, OpTypeVoid = 19, OpTypeBool = 20, OpTypeInt = 21, OpTypeFloat = 22, OpTypeVector = 23, OpTypeMatrix = 24;
 	const int OpTypeImage = 25, OpTypeSampler = 26, OpTypeSampledImage = 27, OpTypeArray = 28, OpTypeRuntimeArray = 29, OpTypeStruct = 30;
 	const int OpTypePointer = 32, OpConstant = 43, OpVariable = 59, OpDecorate = 71, OpMemberDecorate = 72, OpName = 5, OpMemberName = 6;
+	const int OpTypeAccelerationStructure = 5341;
 	const int DecorationSpecId = 1, DecorationBufferBlock = 3, DecorationArrayStride = 6, DecorationMatrixStride = 7, DecorationBuiltIn = 11, DecorationLocation = 30;
 	const int DecorationOffset = 35;
 	const int DecorationBinding = 33, DecorationDescriptorSet = 34;
@@ -130,7 +135,7 @@ public sealed partial class SpirvReflection
 					if ( decoration == DecorationSpecId ) specialization.Add( words[i + 3] );
 					break;
 				case OpTypeVoid or OpTypeBool or OpTypeInt or OpTypeFloat or OpTypeVector or OpTypeMatrix or OpTypeImage or OpTypeSampler
-					or OpTypeSampledImage or OpTypeArray or OpTypeRuntimeArray or OpTypeStruct or OpTypePointer:
+					or OpTypeSampledImage or OpTypeArray or OpTypeRuntimeArray or OpTypeStruct or OpTypePointer or OpTypeAccelerationStructure:
 					types[words[i + 1]] = (op, i + 2, count - 2);
 					break;
 				case OpConstant:
@@ -153,6 +158,7 @@ public sealed partial class SpirvReflection
 		var blocks = new List<SpirvBlock>();
 		var readsInstanceIndex = false;
 		var readsDrawIds = false;
+		var usesRayTracingScene = false;
 		foreach ( var (id, pointerType, storage) in variables )
 		{
 			decorations.TryGetValue( id, out var decorated );
@@ -208,6 +214,9 @@ public sealed partial class SpirvReflection
 				case OpTypeSampler:
 					type = BindingType.Sampler;
 					break;
+				case OpTypeAccelerationStructure when descriptorSet == ShaderAbi.RaytracingSet && binding == ShaderAbi.RayTracingSceneBinding && arrayCount == 1 && storage == StorageUniformConstant:
+					usesRayTracingScene = true;
+					continue;
 				default:
 					throw new InvalidDataException( $"SPIR-V binding {descriptorSet}.{binding} of a type Borealis.Vulkan can't bind (op {elementOp})" );
 			}
@@ -245,7 +254,7 @@ public sealed partial class SpirvReflection
 		inputs.Sort( ( a, b ) => a.Location.CompareTo( b.Location ) );
 		outputs.Sort( ( a, b ) => a.Location.CompareTo( b.Location ) );
 		blocks.Sort( ( a, b ) => a.Set != b.Set ? a.Set.CompareTo( b.Set ) : a.Binding.CompareTo( b.Binding ) );
-		return new SpirvReflection( bindings, inputs, outputs, entryPoints, specialization, blocks, discards, readsInstanceIndex, readsDrawIds );
+		return new SpirvReflection( bindings, inputs, outputs, entryPoints, specialization, blocks, discards, readsInstanceIndex, readsDrawIds, usesRayTracingScene );
 	}
 
 	/// <summary>A member type's size in bytes as laid out: scalars by width, vectors by count, matrices by stride, arrays by stride; 0 if unknown.</summary>

@@ -1,5 +1,6 @@
 using Borealis.Vulkan.Memory;
 using Borealis.Vulkan.Bindings;
+using System.Linq;
 using System.Runtime.InteropServices;
 using System.Text;
 using System.Threading;
@@ -39,6 +40,12 @@ public sealed unsafe partial class Device : IDisposable
 
 	/// <summary>What it can do beyond the baseline.</summary>
 	public DeviceCapabilities Capabilities { get; }
+
+	/// <summary>Whether this device can build acceleration structures and use them in shader ray queries.</summary>
+	public bool SupportsRayQueries { get; private set; }
+
+	/// <summary>Byte alignment of the GPU address used for an acceleration-structure build's scratch space.</summary>
+	internal uint AccelerationStructureScratchAlignment { get; private set; }
 
 	/// <summary>
 	/// Shader stages used by Borealis. Exposing push constants to unused geometry or tessellation stages can corrupt
@@ -303,7 +310,7 @@ public sealed unsafe partial class Device : IDisposable
 
 			using ( Enter( "Create Memory Allocator" ) )
 			{
-				Allocator = new MemoryAllocator( Vk, memory, Adapter.Integrated ) { Owner = this, BudgetLimit = options.MemoryBudgetBytes, SpareSeconds = MemoryAllocator.DeviceSpareSeconds, RelaxedSpareSeconds = MemoryAllocator.DeviceRelaxedSpareSeconds, DeviceAddresses = BufferAddresses, OwnBigContentImages = MemoryAllocator.BigContentImagesOwn, MakeDrainBlocksAhead = MemoryAllocator.DrainBlocksAheadDefault, SparesFreedPerTrim = MemoryAllocator.DeviceSparesFreedPerTrim, PaceFrees = MemoryAllocator.DevicePacesFrees, ReuseImageAllocations = MemoryAllocator.ImageAllocationReuse };
+				Allocator = new MemoryAllocator( Vk, memory, Adapter.Integrated ) { Owner = this, BudgetLimit = options.MemoryBudgetBytes, SpareSeconds = MemoryAllocator.DeviceSpareSeconds, RelaxedSpareSeconds = MemoryAllocator.DeviceRelaxedSpareSeconds, DeviceAddresses = BufferAddresses || SupportsRayQueries, OwnBigContentImages = MemoryAllocator.BigContentImagesOwn, MakeDrainBlocksAhead = MemoryAllocator.DrainBlocksAheadDefault, SparesFreedPerTrim = MemoryAllocator.DeviceSparesFreedPerTrim, PaceFrees = MemoryAllocator.DevicePacesFrees, ReuseImageAllocations = MemoryAllocator.ImageAllocationReuse };
 				Allocator.Warn = text => message?.Invoke( new DeviceMessage( MessageSeverity.Warning, "Borealis.Vulkan.MemoryBudget", text ) );
 				RefreshMemoryBudget();
 			}
@@ -742,6 +749,38 @@ public sealed unsafe partial class Device : IDisposable
 			if ( deviceExtensions.Contains( name ) && !extensions.Contains( name ) ) extensions.Add( name );
 		}
 
+		var rayQuery = new VkPhysicalDeviceRayQueryFeaturesKHR { sType = VkStructureType.PhysicalDeviceRayQueryFeaturesKhr };
+		var accelerationStructure = new VkPhysicalDeviceAccelerationStructureFeaturesKHR { sType = VkStructureType.PhysicalDeviceAccelerationStructureFeaturesKhr };
+		string[] rayQueryExtensions = ["VK_KHR_ray_query", "VK_KHR_acceleration_structure", "VK_KHR_deferred_host_operations"];
+		if ( !Adapter.Software && s12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress] != 0
+			&& e12.values[VkPhysicalDeviceVulkan12Features.DescriptorIndexing] != 0
+			&& rayQueryExtensions.All( deviceExtensions.Contains ) )
+		{
+			var supportedAcceleration = accelerationStructure;
+			var supportedRayQuery = rayQuery;
+			supportedRayQuery.pNext = &supportedAcceleration;
+			var query = new VkPhysicalDeviceFeatures2 { sType = VkStructureType.PhysicalDeviceFeatures2, pNext = &supportedRayQuery };
+			Instance.vkGetPhysicalDeviceFeatures2( PhysicalDevice, &query );
+
+			if ( supportedRayQuery.rayQuery != 0 && supportedAcceleration.accelerationStructure != 0 )
+			{
+				foreach ( var name in rayQueryExtensions )
+					if ( !extensions.Contains( name ) ) extensions.Add( name );
+
+				e12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress] = 1;
+				accelerationStructure.accelerationStructure = 1;
+				accelerationStructure.pNext = e13.pNext;
+				rayQuery.rayQuery = 1;
+				rayQuery.pNext = &accelerationStructure;
+				e13.pNext = &rayQuery;
+
+				var limits = new VkPhysicalDeviceAccelerationStructurePropertiesKHR { sType = VkStructureType.PhysicalDeviceAccelerationStructurePropertiesKhr };
+				var properties = new VkPhysicalDeviceProperties2 { sType = VkStructureType.PhysicalDeviceProperties2, pNext = &limits };
+				Instance.vkGetPhysicalDeviceProperties2( PhysicalDevice, &properties );
+				AccelerationStructureScratchAlignment = limits.minAccelerationStructureScratchOffsetAlignment;
+			}
+		}
+
 		var fault = new VkPhysicalDeviceFaultFeaturesEXT { sType = VkStructureType.PhysicalDeviceFaultFeaturesExt };
 		if ( deviceExtensions.Contains( "VK_EXT_device_fault" ) )
 		{
@@ -754,6 +793,7 @@ public sealed unsafe partial class Device : IDisposable
 				fault.deviceFault = 1;
 
 				fault.deviceFaultVendorBinary = supportedFault.deviceFaultVendorBinary;
+				fault.pNext = e13.pNext;
 				e13.pNext = &fault;
 			}
 		}
@@ -900,7 +940,11 @@ public sealed unsafe partial class Device : IDisposable
 		Presentation = extensions.Contains( "VK_KHR_swapchain" );
 		faultReports = extensions.Contains( "VK_EXT_device_fault" );
 		AddressReports = extensions.Contains( "VK_EXT_device_address_binding_report" );
-		BufferAddresses = e12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress] != 0 && vk.vkGetBufferDeviceAddress != null;
+		BufferAddresses = options.BufferAddresses && e12.values[VkPhysicalDeviceVulkan12Features.BufferDeviceAddress] != 0 && vk.vkGetBufferDeviceAddress != null;
+		SupportsRayQueries = rayQuery.rayQuery != 0 && AccelerationStructureScratchAlignment != 0
+			&& vk.vkGetBufferDeviceAddress != null && vk.vkCreateAccelerationStructureKHR != null
+			&& vk.vkDestroyAccelerationStructureKHR != null && vk.vkGetAccelerationStructureDeviceAddressKHR != null
+			&& vk.vkGetAccelerationStructureBuildSizesKHR != null && vk.vkCmdBuildAccelerationStructuresKHR != null;
 		memoryBudget = extensions.Contains( "VK_EXT_memory_budget" );
 		calibrate = calibration is null ? null : calibrationKhr ? vk.vkGetCalibratedTimestampsKHR : vk.vkGetCalibratedTimestampsEXT;
 		timestampBits = (int)Math.Min( families[graphics].timestampValidBits, compute >= 0 ? families[compute].timestampValidBits : 64u );

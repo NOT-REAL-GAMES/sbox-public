@@ -192,6 +192,9 @@ public enum BindingType
 	/// persistent set can point at constants that move every frame.
 	/// </summary>
 	UniformBufferDynamic,
+
+	/// <summary>A top-level acceleration structure, bound using <see cref="CommandList.SetRayTracingScene"/>.</summary>
+	AccelerationStructure,
 }
 
 /// <summary>

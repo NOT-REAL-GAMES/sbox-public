@@ -241,7 +241,8 @@ public sealed partial class BackendDevice
 				if ( !pending )
 				{
 					if ( objectsWithConstants is not null && System.Linq.Enumerable.Any( variant.Resources, r => r.Kind == ShaderResourceKind.MaterialConstants ) ) objects = objectsWithConstants;
-					gpu.QueueComputePipeline( ShaderDrawer.ComputeInfo( variant, objects?.LayoutOf( variant, immediate: true ).Sets ) );
+					if ( !variant.Compute.Reflection.UsesRayTracingScene || gpu.SupportsRayQueries )
+						gpu.QueueComputePipeline( ShaderDrawer.ComputeInfo( gpu, variant, objects?.LayoutOf( variant, immediate: true ).Sets ) );
 					return;
 				}
 

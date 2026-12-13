@@ -73,6 +73,12 @@ public abstract class GpuDevice
 	/// </summary>
 	public abstract IDisposable CreateBuffer( int elementCount, int elementSize, GpuBuffer.UsageFlags usage, string name );
 
+	/// <summary>Whether the device supports hardware ray queries from compute shaders.</summary>
+	public virtual bool SupportsRayQueries => false;
+
+	/// <summary>Build a ray query scene from world-space triangle vertices, in primitive index order.</summary>
+	public virtual GpuRayTracingScene CreateRayTracingScene( ReadOnlySpan<Vector3> vertices ) => throw new NotSupportedException();
+
 	/// <summary>
 	/// Copy bytes into a buffer now, outside any recorded work.
 	/// </summary>

@@ -48,6 +48,26 @@ public class GlobalIlluminationTests : RenderGpuTest
 		Assert.IsTrue( redder > Width * Height / 200, $"{redder} grey pixels redder with the cascades" );
 	}
 
+	/// <summary>A wall behind the camera can bounce sunlight onto the visible floor when the view traces the scene.</summary>
+	[TestMethod]
+	public void AnOffScreenWallColoursTheFloorWithRayQueries()
+	{
+		if ( !Device.SupportsRayQueries ) Assert.Inconclusive( "The Vulkan device does not support ray queries." );
+
+		var settings = new GlobalIlluminationSettings { Enabled = true, Quality = 0 };
+		var with = Render( settings, "offscreen-wall-ray-query", hiddenWall: true );
+		var screen = Render( settings with { RayTracing = false }, "offscreen-wall-screen", hiddenWall: true );
+
+		var redder = 0;
+		for ( int i = 0; i < with.Length; i += 4 )
+		{
+			var tint = (with[i] - with[i + 2]) - (screen[i] - screen[i + 2]);
+			if ( tint > 5 ) redder++;
+		}
+
+		Assert.IsTrue( redder > Width * Height / 200, $"{redder} visible pixels picked up the hidden wall's red bounce" );
+	}
+
 	/// <summary>
 	/// Off, the frame is the one a renderer that never had the cascades draws: nothing of them is left in a frame's shading.
 	/// </summary>
@@ -83,7 +103,7 @@ public class GlobalIlluminationTests : RenderGpuTest
 		Assert.IsTrue( differing > Width * Height / 20, $"{differing} pixels differ in the debug view" );
 	}
 
-	byte[] Render( GlobalIlluminationSettings settings, string name )
+	byte[] Render( GlobalIlluminationSettings settings, string name, bool hiddenWall = false )
 	{
 		using var backend = new BackendDevice( Device );
 		var previousHost = RenderHost.Current;
@@ -96,18 +116,40 @@ public class GlobalIlluminationTests : RenderGpuTest
 
 			// From the +X side and above, so the box's +X face and the floor beyond it are lit
 			world.Lighting.SunDirection = new Vector3( -1, 0.2f, -0.8f ).Normal;
-			world.Lighting.SunColor = new Color( 4, 4, 4 );
+			world.Lighting.SunColor = hiddenWall ? new Color( 1.4f, 1.4f, 1.4f ) : new Color( 4, 4, 4 );
 			world.Lighting.AmbientColor = new Color( 0.05f, 0.05f, 0.05f, 1 );
 			world.Lighting.SunContactShadows = false;
-			var red = backend.CreateMaterial( "Global illumination red", new Color( 1, 0.05f, 0.05f ) );
+			if ( !hiddenWall )
+			{
+				var red = backend.CreateMaterial( "Global illumination red", new Color( 1, 0.05f, 0.05f ) );
+				world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, red ), Transform.Zero ) );
+			}
+
 			var grey = backend.CreateMaterial( "Global illumination grey", Color.Gray );
-			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, red ), Transform.Zero ) );
 			world.Add( new MeshObject( ObjectAttributeTests.BoxMesh( backend, grey ), new Transform( new Vector3( 0, 0, -52.5f ), Rotation.Identity, new Vector3( 20, 20, 0.05f ) ) ) );
 
 			// Looking at the box's +X and -Y faces. The clear colour is the sky the rays that leave the scene end on
 			var view = new RenderView { Name = "Global illumination test", FieldOfView = 60, ZNear = 4, ZFar = 4000, Viewport = new Rect( 0, 0, Width, Height ), ClearColor = new Color( 0.05f, 0.05f, 0.05f ) };
 			view.Rotation = Rotation.From( 35, 135, 0 );
 			view.Position = -view.Rotation.Forward * 380;
+
+			using var scene = hiddenWall ? backend.CreateRayTracingScene( [
+				new Vector3( -360, -650, -50 ), new Vector3( -360, 650, -50 ), new Vector3( -360, 650, 350 ),
+				new Vector3( -360, -650, -50 ), new Vector3( -360, 650, 350 ), new Vector3( -360, -650, 350 ),
+			] ) : null;
+			using var normals = hiddenWall ? new GpuBuffer<Vector4>( 2, name: "Global illumination wall normals" ) : null;
+			using var colors = hiddenWall ? new GpuBuffer<uint>( 2, name: "Global illumination wall colors" ) : null;
+			if ( hiddenWall )
+			{
+				view.Rotation = Rotation.From( 35, 0, 0 );
+				view.Position = new Vector3( -160, 0, 110 );
+				normals.SetData( [new Vector4( 1, 0, 0, 0 ), new Vector4( 1, 0, 0, 0 )] );
+				colors.SetData( [0xffu, 0xffu] );
+				view.CameraAttributes = backend.CreateParameters();
+				view.CameraAttributes.Set( "SplitRcRayTracingNormals", normals );
+				view.CameraAttributes.Set( "SplitRcRayTracingColors", colors );
+				view.GlobalIlluminationRayTracingScene = scene;
+			}
 
 			var stages = new CameraStages();
 			for ( int frame = 0; frame < Frames; frame++ )

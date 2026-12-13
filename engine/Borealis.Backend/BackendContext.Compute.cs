@@ -48,6 +48,13 @@ internal sealed partial class BackendContext
 		var variant = drawer.Variant( shader, attributes );
 		if ( variant?.Compute?.Bytecode is null ) return false;
 
+		RayTracingScene scene = null;
+		if ( variant.Compute.Reflection.UsesRayTracingScene )
+		{
+			scene = (Value( GpuRayTracingScene.BindingName ) as BackendRayTracingScene)?.Scene;
+			if ( scene is null || !Gpu.SupportsRayQueries ) return false;
+		}
+
 		var plan = dispatchPlans.GetValue( variant, DispatchPlan.Of );
 		Span<float> floats = stackalloc float[16];
 		foreach ( var (token, id) in plan.Constants )
@@ -100,7 +107,7 @@ internal sealed partial class BackendContext
 		}
 
 		BindViewSet( List );
-		drawer.Dispatch( List, variant, attributes, x, y, z );
+		var dispatched = drawer.Dispatch( List, variant, attributes, x, y, z, scene );
 		recording.Pipeline = default;
 		recording.Binder = null;
 
@@ -109,7 +116,7 @@ internal sealed partial class BackendContext
 			if ( written.Contains( texture ) ) List.Barrier( MipBarrier( texture.Handle, mip, ImageLayout.ShaderRead, ImageLayout.General ) );
 		}
 
-		return true;
+		return dispatched;
 	}
 
 	/// <summary>Cached parameter tokens and binding IDs for a compute variant.</summary>

@@ -179,6 +179,12 @@ public sealed class RenderView
 	public bool GlobalIlluminationScene { get; set; }
 
 	/// <summary>
+	/// The static scene for hardware global illumination rays. The view's attributes hold its packed triangle colours and
+	/// normals in primitive order. Null lets the view use software or screen-space tracing.
+	/// </summary>
+	public GpuRayTracingScene GlobalIlluminationRayTracingScene { get; set; }
+
+	/// <summary>
 	/// Fit this view's sun cascades to a later view, such as the main camera following a texture camera, so both can share them.
 	/// Null fits the cascades to this view.
 	/// </summary>

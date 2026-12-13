@@ -49,6 +49,12 @@ public readonly struct GlobalIlluminationSettings
 	public bool OffScreen { get; init; }
 
 	/// <summary>
+	/// Trace against scene geometry first where the view has a hardware ray tracing scene. Visible hits can use the
+	/// previous frame's radiance, while off-screen hits use sun and ambient light.
+	/// </summary>
+	public bool RayTracing { get; init; } = true;
+
+	/// <summary>
 	/// What to show in place of the light.
 	/// </summary>
 	public GlobalIlluminationDebug Debug { get; init; }

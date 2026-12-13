@@ -179,6 +179,13 @@ internal sealed class BackendBuffer( BackendDevice device, BufferHandle handle, 
 	public override string ToString() => Name;
 }
 
+internal sealed class BackendRayTracingScene( RayTracingScene scene ) : GpuRayTracingScene
+{
+	internal RayTracingScene Scene { get; } = scene;
+
+	public override void Dispose() => Scene.Dispose();
+}
+
 /// <summary>
 /// Shader parameters fall back to their parent and store constant structs as bytes. <see cref="Version"/> tracks
 /// changes through the parent chain.
@@ -406,6 +413,8 @@ internal sealed class BackendParameters : ShaderParameters
 	}
 
 	public override void Set( StringToken name, GpuBuffer value ) => Store( name, value );
+
+	public override void SetRayTracingScene( GpuRayTracingScene scene ) => Store( GpuRayTracingScene.BindingName, scene );
 
 	// Keep the ABI's marshalled size (which can differ from sizeof(T)) without asking the marshaller at every bind.
 	static class ConstantSize<T> where T : unmanaged

@@ -123,7 +123,7 @@ usually fail silently.
 
 ## Global illumination
 
-`RenderHost.GlobalIllumination` (the game's `r.gi.*` convars, off by default) turns on Split Radiance Cascades
+`RenderHost.GlobalIllumination` (the game's `r.gi.*` convars) turns on Split Radiance Cascades
 ([arXiv 2607.20384](https://arxiv.org/abs/2607.20384)) for perspective camera views with a depth prepass.
 `GlobalIlluminationLayer` runs `SplitRadianceCascades.Render` after the depth chain: one compute shader
 (`passes/lighting/split_rc_cs.shader`, a pass per `D_PASS`) places world-space probes in four cascades of per-cascade
@@ -131,15 +131,15 @@ hashmaps, traces a ray from every `Resolution`² pixels and splits it into each 
 from the last down, and resolves a viewport-sized texture that forward shading reads in `CalculateIndirectLighting`
 (`GlobalIllumination::Sample`). `SplitRcMath` mirrors the shader's layout (`sbox/classes/split_rc.slangh`): change both.
 
-Rays march the depth chain and take radiance from the last lit frame (`GlobalIlluminationHistoryLayer` keeps it after
-the sky), so only light that is on screen bounces. What a pixel's cascades could not resolve is in the result's alpha,
-and that much of the surface's existing ambient light (probes, lightmaps, DDGI, ambient colour) is kept.
+On a device with Vulkan ray queries, `r.gi.enabled -1` (automatic) enables GI and `r.gi.raytracing 1` selects
+hardware tracing. `GlobalIlluminationSceneSystem` builds the acceleration structure from mesh components and rigid
+model renderers. Off-screen geometry contributes diffuse bounce from the sun and ambient light, with sun shadows
+traced against the same geometry. Visible hits can also read radiance from the last lit frame, which
+`GlobalIlluminationHistoryLayer` captures after the sky.
 
-With `GlobalIlluminationSettings.OffScreen` (`r.gi.offscreen`, off by default) and a view that has the scene's static
-geometry (`RenderView.GlobalIlluminationScene`), a ray the screen can't answer carries on through it instead
-(`D_BVH`, `sbox/classes/bvh.slangh`). The engine's `GlobalIlluminationSceneSystem` builds that tree from mesh components
-and baked model renderers and binds it through the scene's render attributes. A hit there is lit by the sun, shadowed
-by the same tree, and the ambient colour only: no local lights, no moving objects.
+Set `r.gi.raytracing 0` to use screen-space tracing. On devices without ray queries, `r.gi.enabled 1` enables
+screen-space tracing explicitly. `r.gi.offscreen 1` extends that fallback with a software BVH of static geometry.
+Unresolved rays preserve the surface's existing ambient lighting from probes, lightmaps, DDGI and ambient colour.
 
 ## Extending
 

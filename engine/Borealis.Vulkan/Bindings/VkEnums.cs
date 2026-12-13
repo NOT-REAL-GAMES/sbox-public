@@ -129,7 +129,18 @@ internal enum VkStructureType
 	LayerSettingsCreateInfoExt = 1000496000,
 	MemoryAllocateFlagsInfo = 1000060000,
 	ImageFormatListCreateInfo = 1000147000,
+	AccelerationStructureBuildGeometryInfoKhr = 1000150000,
+	AccelerationStructureDeviceAddressInfoKhr = 1000150002,
+	AccelerationStructureGeometryInstancesDataKhr = 1000150004,
+	AccelerationStructureGeometryTrianglesDataKhr = 1000150005,
+	AccelerationStructureGeometryKhr = 1000150006,
+	WriteDescriptorSetAccelerationStructureKhr = 1000150007,
+	PhysicalDeviceAccelerationStructureFeaturesKhr = 1000150013,
+	PhysicalDeviceAccelerationStructurePropertiesKhr = 1000150014,
+	AccelerationStructureCreateInfoKhr = 1000150017,
+	AccelerationStructureBuildSizesInfoKhr = 1000150020,
 	BufferDeviceAddressInfo = 1000244001,
+	PhysicalDeviceRayQueryFeaturesKhr = 1000348013,
 }
 
 internal enum VkFormat
@@ -227,6 +238,7 @@ internal enum VkDescriptorType
 	UniformBuffer = 6,
 	StorageBuffer = 7,
 	UniformBufferDynamic = 8,
+	AccelerationStructureKhr = 1000150000,
 }
 
 internal enum VkTimeDomain
@@ -283,6 +295,19 @@ internal static class Vk
 	public const uint BufferVertex = 0x80;
 	public const uint BufferIndirect = 0x100;
 	public const uint BufferShaderDeviceAddress = 0x20000;
+	public const uint BufferAccelerationStructureBuildInputReadOnly = 0x80000;
+	public const uint BufferAccelerationStructureStorage = 0x100000;
+
+	// VkAccelerationStructureTypeKHR, VkGeometryTypeKHR and acceleration-structure build flags.
+	public const int AccelerationStructureTopLevel = 0;
+	public const int AccelerationStructureBottomLevel = 1;
+	public const int AccelerationStructureBuildDevice = 1;
+	public const int AccelerationStructureModeBuild = 0;
+	public const int GeometryTriangles = 0;
+	public const int GeometryInstances = 2;
+	public const uint GeometryOpaque = 0x1;
+	public const uint AccelerationStructureBuildPreferFastTrace = 0x4;
+	public const int IndexTypeNoneKhr = 1000165000;
 
 	// VkMemoryAllocateFlagBits
 	public const uint MemoryAllocateDeviceAddress = 0x2;
@@ -347,6 +372,7 @@ internal static class Vk
 	public const ulong Stage2Host = 0x4000;
 	public const ulong Stage2AllGraphics = 0x8000;
 	public const ulong Stage2AllCommands = 0x10000;
+	public const ulong Stage2AccelerationStructureBuild = 0x02000000;
 	public const ulong Stage2PreRasterizationShaders = 0x4000000000;
 
 	// VkAccessFlagBits2
@@ -367,6 +393,8 @@ internal static class Vk
 	public const ulong Access2HostWrite = 0x4000;
 	public const ulong Access2MemoryRead = 0x8000;
 	public const ulong Access2MemoryWrite = 0x10000;
+	public const ulong Access2AccelerationStructureRead = 0x00200000;
+	public const ulong Access2AccelerationStructureWrite = 0x00400000;
 
 	// VkDescriptorBindingFlagBits
 	public const uint BindingUpdateAfterBind = 0x1;

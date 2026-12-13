@@ -45,6 +45,7 @@ public sealed unsafe class CommandList
 
 	internal readonly nint Handle;
 	internal SyncPoint Submitted;
+	internal SyncPoint RayTracingBuild { get; private set; }
 
 	/// <summary>The frame (<see cref="Device.FrameNumber"/>) it began in.</summary>
 	internal ulong Frame;
@@ -270,6 +271,7 @@ public sealed unsafe class CommandList
 		skippedDraws = 0;
 		waitedPipelines = 0;
 		Submitted = default;
+		RayTracingBuild = default;
 		endedUnsubmitted = false;
 		draws = pipelines = setBinds = scopes = barriers = fullBarriers = resumed = 0;
 		barrierDetail = default;
@@ -1551,6 +1553,33 @@ public sealed unsafe class CommandList
 		setOffsetCounts[set] = dynamicOffsets.Length;
 		dirty[0] |= 1 << set;
 		dirty[1] |= 1 << set;
+	}
+
+	/// <summary>Bind a scene for following dispatches whose pipeline uses <see cref="Device.RayTracingSceneLayout"/>.</summary>
+	public void SetRayTracingScene( RayTracingScene scene )
+	{
+		Recording();
+		ArgumentNullException.ThrowIfNull( scene );
+		if ( scene.Device != device ) throw new ArgumentException( "The ray tracing scene belongs to another device.", nameof( scene ) );
+		ObjectDisposedException.ThrowIf( scene.IsDisposed, scene );
+		if ( scene.Build.Value > RayTracingBuild.Value ) RayTracingBuild = scene.Build;
+
+		const int set = ShaderAbi.RaytracingSet;
+		if ( sets[set] == scene.Set && setOffsetCounts[set] == 0 ) return;
+		sets[set] = scene.Set;
+		setLayouts[set] = device.Get( device.RayTracingSceneLayout ).SetLayout;
+		setOffsetCounts[set] = 0;
+		dirty[0] |= 1 << set;
+		dirty[1] |= 1 << set;
+	}
+
+	internal void BuildRayTracingStructure( VkAccelerationStructureBuildGeometryInfoKHR* info, uint primitiveCount )
+	{
+		OutsideRendering();
+		FlushBarriers( work: true );
+		var range = new VkAccelerationStructureBuildRangeInfoKHR { primitiveCount = primitiveCount };
+		var ranges = &range;
+		vk.vkCmdBuildAccelerationStructuresKHR( Handle, 1, info, &ranges );
 	}
 
 	/// <summary>

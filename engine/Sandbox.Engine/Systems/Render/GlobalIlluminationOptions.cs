@@ -2,15 +2,25 @@ namespace Sandbox.Rendering;
 
 /// <summary>
 /// Real-time indirect diffuse light by Split Radiance Cascades, as convars. Borealis makes it
-/// (<c>Borealis.SplitRadianceCascades</c>); experimental, and off unless turned on.
+/// (<c>Borealis.SplitRadianceCascades</c>).
 /// </summary>
 internal static class GlobalIlluminationOptions
 {
 	/// <summary>
-	/// Whether cameras light their views with the cascades.
+	/// Whether cameras light their views with the cascades, or choose automatically by device support.
 	/// </summary>
-	[ConVar( "r.gi.enabled", Help = "Real-time diffuse global illumination (Split Radiance Cascades). Experimental." )]
-	public static bool Enabled { get; set; } = false;
+	[ConVar( "r.gi.enabled", Min = -1, Max = 1, Help = "Real-time diffuse global illumination (-1: automatic on ray-query-capable GPUs, 0: off, 1: on)." )]
+	public static int Enabled { get; set; } = -1;
+
+	/// <summary>Use hardware ray queries for GI when the active renderer supports them.</summary>
+	[ConVar( "r.gi.raytracing", ConVarFlags.Saved, Help = "Use hardware ray queries for global illumination on supported GPUs. Set to 0 to use the fallback tracer." )]
+	public static bool RayTracing { get; set; } = true;
+
+	static bool SupportsRayTracing => RenderBackend.Default is BorealisVulkanRenderBackend { Services.SupportsRayQueries: true };
+
+	internal static bool IsEnabled => Enabled == 1 || (Enabled < 0 && SupportsRayTracing);
+
+	internal static bool UseRayTracing => RayTracing && SupportsRayTracing;
 
 	/// <summary>
 	/// Multiplier for the resolved diffuse bounce light.

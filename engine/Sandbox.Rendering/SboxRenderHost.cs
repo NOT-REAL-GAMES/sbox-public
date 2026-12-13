@@ -29,7 +29,8 @@ internal sealed class SboxRenderHost : RenderHost
 	// The r.gi convars (GlobalIlluminationOptions)
 	public override GlobalIlluminationSettings GlobalIllumination => new()
 	{
-		Enabled = GlobalIlluminationOptions.Enabled,
+		Enabled = GlobalIlluminationOptions.IsEnabled,
+		RayTracing = GlobalIlluminationOptions.UseRayTracing,
 		Intensity = GlobalIlluminationOptions.Intensity,
 		Resolution = GlobalIlluminationOptions.Resolution,
 		ProbeSpacing = GlobalIlluminationOptions.ProbeSpacing,

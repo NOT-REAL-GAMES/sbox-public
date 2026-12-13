@@ -880,6 +880,8 @@ public sealed class ShaderLibrary : IDisposable
 	/// <summary>The device module for a shader's SPIR-V, made once per distinct module.</summary>
 	internal ShaderHandle Module( ShaderBytecode bytecode, string name )
 	{
+		if ( !gpu.SupportsRayQueries && Reflect( bytecode ).UsesRayTracingScene ) return default;
+
 		var spirv = bytecode.Shared.Spirv;
 		lock ( modules )
 		{

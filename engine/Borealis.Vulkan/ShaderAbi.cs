@@ -16,8 +16,11 @@ public static class ShaderAbi
 	/// <summary>Pixel shader resources.</summary>
 	public const int FragmentSet = 1;
 
-	/// <summary>The ray tracing set (<c>RaytracingDescriptorSet</c>, <c>Slot 0</c>); empty here.</summary>
+	/// <summary>The optional ray tracing set.</summary>
 	public const int RaytracingSet = 3;
+
+	/// <summary>The top-level acceleration structure read by compute ray queries at <c>t0, space3</c>.</summary>
+	public const int RayTracingSceneBinding = TextureBase;
 
 	/// <summary><c>g_globalLateBoundBindlessSet</c> (<c>Slot 1</c>, after three reserved sets).</summary>
 	public const int BindlessSet = 4;

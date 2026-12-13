@@ -39,6 +39,9 @@ public abstract class ShaderParameters
 	/// <summary>Set a buffer.</summary>
 	public abstract void Set( StringToken name, GpuBuffer value );
 
+	/// <summary>Set the scene a compute shader uses for ray queries.</summary>
+	public abstract void SetRayTracingScene( GpuRayTracingScene scene );
+
 	/// <summary>Set a shader combo.</summary>
 	public abstract void SetCombo( StringToken name, int value );
 

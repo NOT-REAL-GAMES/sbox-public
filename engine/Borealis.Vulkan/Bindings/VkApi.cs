@@ -374,8 +374,15 @@ internal sealed unsafe class VkDeviceApi
 	/// <summary>VK_EXT_device_fault, when the device was made with it; null otherwise.</summary>
 	public delegate* unmanaged< nint, VkDeviceFaultCountsEXT*, VkDeviceFaultInfoEXT*, VkResult > vkGetDeviceFaultInfoEXT;
 
-	/// <summary>Vulkan 1.2's buffer device addresses (used only for the device-loss report's buffer ranges).</summary>
+	/// <summary>Vulkan 1.2's buffer device addresses, used for acceleration structures and GPU diagnostics.</summary>
 	public delegate* unmanaged< nint, VkBufferDeviceAddressInfo*, ulong > vkGetBufferDeviceAddress;
+
+	/// <summary>VK_KHR_acceleration_structure, when the device was made with it; null otherwise.</summary>
+	public delegate* unmanaged< nint, VkAccelerationStructureCreateInfoKHR*, void*, ulong*, VkResult > vkCreateAccelerationStructureKHR;
+	public delegate* unmanaged< nint, ulong, void*, void > vkDestroyAccelerationStructureKHR;
+	public delegate* unmanaged< nint, VkAccelerationStructureDeviceAddressInfoKHR*, ulong > vkGetAccelerationStructureDeviceAddressKHR;
+	public delegate* unmanaged< nint, int, VkAccelerationStructureBuildGeometryInfoKHR*, uint*, VkAccelerationStructureBuildSizesInfoKHR*, void > vkGetAccelerationStructureBuildSizesKHR;
+	public delegate* unmanaged< nint, uint, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**, void > vkCmdBuildAccelerationStructuresKHR;
 
 	/// <summary>VK_KHR_pipeline_executable_properties, when the device was made with it; null otherwise.</summary>
 	public delegate* unmanaged< nint, VkPipelineInfoKHR*, uint*, VkPipelineExecutablePropertiesKHR*, VkResult > vkGetPipelineExecutablePropertiesKHR;
@@ -527,6 +534,11 @@ internal sealed unsafe class VkDeviceApi
 		vkCmdDrawMeshTasksIndirectCountEXT = (delegate* unmanaged< nint, ulong, ulong, ulong, ulong, uint, uint, void >)Get( "vkCmdDrawMeshTasksIndirectCountEXT" );
 		vkGetDeviceFaultInfoEXT = (delegate* unmanaged< nint, VkDeviceFaultCountsEXT*, VkDeviceFaultInfoEXT*, VkResult >)Get( "vkGetDeviceFaultInfoEXT" );
 		vkGetBufferDeviceAddress = (delegate* unmanaged< nint, VkBufferDeviceAddressInfo*, ulong >)Get( "vkGetBufferDeviceAddress" );
+		vkCreateAccelerationStructureKHR = (delegate* unmanaged< nint, VkAccelerationStructureCreateInfoKHR*, void*, ulong*, VkResult >)Get( "vkCreateAccelerationStructureKHR" );
+		vkDestroyAccelerationStructureKHR = (delegate* unmanaged< nint, ulong, void*, void >)Get( "vkDestroyAccelerationStructureKHR" );
+		vkGetAccelerationStructureDeviceAddressKHR = (delegate* unmanaged< nint, VkAccelerationStructureDeviceAddressInfoKHR*, ulong >)Get( "vkGetAccelerationStructureDeviceAddressKHR" );
+		vkGetAccelerationStructureBuildSizesKHR = (delegate* unmanaged< nint, int, VkAccelerationStructureBuildGeometryInfoKHR*, uint*, VkAccelerationStructureBuildSizesInfoKHR*, void >)Get( "vkGetAccelerationStructureBuildSizesKHR" );
+		vkCmdBuildAccelerationStructuresKHR = (delegate* unmanaged< nint, uint, VkAccelerationStructureBuildGeometryInfoKHR*, VkAccelerationStructureBuildRangeInfoKHR**, void >)Get( "vkCmdBuildAccelerationStructuresKHR" );
 		vkGetPipelineExecutablePropertiesKHR = (delegate* unmanaged< nint, VkPipelineInfoKHR*, uint*, VkPipelineExecutablePropertiesKHR*, VkResult >)Get( "vkGetPipelineExecutablePropertiesKHR" );
 		vkGetPipelineExecutableStatisticsKHR = (delegate* unmanaged< nint, VkPipelineExecutableInfoKHR*, uint*, VkPipelineExecutableStatisticKHR*, VkResult >)Get( "vkGetPipelineExecutableStatisticsKHR" );
 	}

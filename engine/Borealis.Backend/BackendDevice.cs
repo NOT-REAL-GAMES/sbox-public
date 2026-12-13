@@ -1676,6 +1676,13 @@ public sealed partial class BackendDevice : GpuDevice, IDisposable
 	public static bool Binds( GpuBuffer buffer, BufferHandle handle ) => buffer?.Resource is BackendBuffer backing && backing.Handle.Equals( handle );
 
 	/// <inheritdoc/>
+	public override bool SupportsRayQueries => Gpu.SupportsRayQueries;
+
+	/// <inheritdoc/>
+	public override GpuRayTracingScene CreateRayTracingScene( ReadOnlySpan<Vector3> vertices )
+		=> new BackendRayTracingScene( Gpu.CreateRayTracingScene( System.Runtime.InteropServices.MemoryMarshal.Cast<Vector3, float>( vertices ) ) );
+
+	/// <inheritdoc/>
 	public override IDisposable CreateBuffer( int elementCount, int elementSize, GpuBuffer.UsageFlags usage, string name )
 	{
 		var bufferUsage = BufferUsage.Storage;
