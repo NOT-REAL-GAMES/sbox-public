@@ -47,6 +47,7 @@ internal static class Zones
 	public static readonly Zone TextureStreaming = new( "Borealis Texture Streaming", Color.Green );
 	public static readonly Zone Stage = new( "Borealis Stage", Color.White );
 	public static readonly Zone Reflections = new( "Borealis Screen-space Reflections", Color.White );
+	public static readonly Zone GlobalIllumination = new( "Borealis Global Illumination", Color.White );
 	public static readonly Zone CustomObject = new( "Borealis Custom Object", Color.White );
 	public static readonly Zone MeshletBuild = new( "Borealis Meshlet Build", Color.Yellow );
 	public static readonly Zone MeshletUpload = new( "Borealis Meshlet Upload", Color.Yellow );

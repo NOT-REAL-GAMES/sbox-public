@@ -171,6 +171,7 @@ internal static class PresetRun
 		var lab = LabWorld.Build( preset, content );
 		var view = NewView( lab, width, height );
 		var renderer = new RenderSystem { ParallelRecording = false };
+		if ( RenderHost.Current is BackendRenderHost host ) host.Illumination = new GlobalIlluminationSettings { Enabled = preset.GlobalIllumination || Args.Has( "-gi" ) };
 
 		// The formats a window's frame is drawn in before it's copied to the swap chain, so a capture sees what a window shows
 		var target = ViewTarget.Create( new Vector2Int( width, height ), samples, TextureFormat.RGBA16161616F, renderer.DepthFormat, "Borealis Lab" );

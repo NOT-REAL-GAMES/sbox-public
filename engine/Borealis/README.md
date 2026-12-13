@@ -22,6 +22,7 @@ Dedicated servers, headless apps and content workers draw nothing.
 | [Pipeline/Layers](Pipeline/Layers/) | Render passes and their resource dependencies. |
 | [Pipeline/Shadows](Pipeline/Shadows/) | Shadow views, culled and prepared like the main view; contact shadows. |
 | [Pipeline/Fog](Pipeline/Fog/) | Volumetric fog and the fog constants. |
+| [Pipeline/GlobalIllumination](Pipeline/GlobalIllumination/) | Split Radiance Cascades: real-time indirect diffuse light from sparse radiance probes (experimental, off by default). |
 | [Shadows](Shadows/) | `ShadowMapper`: shadow allocation, caching, time slicing. |
 | [Gpu](Gpu/) | The device contract (`GpuDevice`, `GpuContext`, resources), uploads, transform buffers. |
 | [Diagnostics](Diagnostics/) | Stats, debug views, profiler zones. |
@@ -119,6 +120,20 @@ usually fail silently.
 - **Style.** Engine math types (`Vector3`, `Matrix`, `Rotation`), not `System.Numerics`. `Vector3 ==` is approximate;
   use `Equals` for exact checks. Match the surrounding code: tabs, spaces inside parentheses, camelCase private fields,
   `s_` thread-statics. Warnings are errors and public members need docs.
+
+## Global illumination
+
+`RenderHost.GlobalIllumination` (the game's `r.gi.*` convars, off by default) turns on Split Radiance Cascades
+([arXiv 2607.20384](https://arxiv.org/abs/2607.20384)) for perspective camera views with a depth prepass.
+`GlobalIlluminationLayer` runs `SplitRadianceCascades.Render` after the depth chain: one compute shader
+(`passes/lighting/split_rc_cs.shader`, a pass per `D_PASS`) places world-space probes in four cascades of per-cascade
+hashmaps, traces a ray from every `Resolution`² pixels and splits it into each cascade's interval, merges the cascades
+from the last down, and resolves a viewport-sized texture that forward shading reads in `CalculateIndirectLighting`
+(`GlobalIllumination::Sample`). `SplitRcMath` mirrors the shader's layout (`sbox/classes/split_rc.slangh`): change both.
+
+Rays march the depth chain and take radiance from the last lit frame (`GlobalIlluminationHistoryLayer` keeps it after
+the sky), so only light that is on screen bounces. What a pixel's cascades could not resolve is in the result's alpha,
+and that much of the surface's existing ambient light (probes, lightmaps, DDGI, ambient colour) is kept.
 
 ## Extending
 

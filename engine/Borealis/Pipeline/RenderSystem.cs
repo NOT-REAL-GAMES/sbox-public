@@ -23,6 +23,7 @@ public sealed partial class RenderSystem : IDisposable
 	readonly RenderFrame frame;
 	readonly ShadowSystem shadows;
 	readonly VolumetricFog fog = new();
+	readonly SplitRadianceCascades globalIllumination = new();
 
 	internal readonly OcclusionCuller Occlusion = new();
 	internal readonly OcclusionHistory OcclusionHistory = new();
@@ -48,6 +49,11 @@ public sealed partial class RenderSystem : IDisposable
 	/// Persistent camera fog and history.
 	/// </summary>
 	internal VolumetricFog Fog => fog;
+
+	/// <summary>
+	/// The view's radiance probes and what they resolve, kept from frame to frame.
+	/// </summary>
+	internal SplitRadianceCascades GlobalIllumination => globalIllumination;
 
 	/// <summary>
 	/// Enable the depth prepass to reduce forward overdraw. Defaults to true.
@@ -426,6 +432,9 @@ public sealed partial class RenderSystem : IDisposable
 		_ = Layers;
 		frame.ContactShadowMask = contactShadows?.MaskFor( frame );
 		frame.Normals = reflections?.NormalsFor( frame );
+
+		// And the cascades' light before setup gives shaders its index.
+		frame.GlobalIllumination = globalIllumination.BeginFrame( frame );
 
 		// The 3D skybox draws its opaque pass with the same target, so with the world's pipelines (its draws write nothing
 		// there: sbox/forward_normals.slangh): a skybox without it made a second pipeline of everything it shares with the world
@@ -1137,6 +1146,7 @@ public sealed partial class RenderSystem : IDisposable
 		skybox = null;
 		shadows.Dispose();
 		fog.Dispose();
+		globalIllumination.Dispose();
 		textureTarget?.Dispose();
 		textureScratch?.Dispose();
 		textureTarget = null;

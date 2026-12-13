@@ -5968,4 +5968,12 @@ public class BackendRenderHost( BackendDevice device ) : RenderHost
 
 	/// <inheritdoc/>
 	public override bool OcclusionCulling => Occlusion;
+
+	/// <summary>
+	/// Indirect diffuse light by Split Radiance Cascades (off by default).
+	/// </summary>
+	public GlobalIlluminationSettings Illumination { get; set; }
+
+	/// <inheritdoc/>
+	public override GlobalIlluminationSettings GlobalIllumination => Illumination;
 }

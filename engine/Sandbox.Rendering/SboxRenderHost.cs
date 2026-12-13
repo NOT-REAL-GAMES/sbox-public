@@ -26,6 +26,17 @@ internal sealed class SboxRenderHost : RenderHost
 
 	public override bool ContactShadows => Sandbox.Rendering.ContactShadows.Enabled;
 
+	// The r.gi convars (GlobalIlluminationOptions)
+	public override GlobalIlluminationSettings GlobalIllumination => new()
+	{
+		Enabled = GlobalIlluminationOptions.Enabled,
+		Resolution = GlobalIlluminationOptions.Resolution,
+		ProbeSpacing = GlobalIlluminationOptions.ProbeSpacing,
+		NearField = GlobalIlluminationOptions.NearField,
+		Quality = GlobalIlluminationOptions.Quality,
+		Debug = (GlobalIlluminationDebug)Math.Clamp( GlobalIlluminationOptions.Debug, 0, 3 ),
+	};
+
 	// The player's volumetric fog setting, which the quality profiles set: native's convar (CRenderingPipelineStandard)
 	public override bool VolumetricFog => ConVarSystem.GetNativeInt( "r_enable_volume_fog", 1 ) != 0;
 

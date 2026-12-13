@@ -1,0 +1,29 @@
+#ifndef GLOBAL_ILLUMINATION_SLANGH
+#define GLOBAL_ILLUMINATION_SLANGH
+
+#include "sbox/view.slangh"
+#include "sbox/classes/bindless.slangh"
+
+// The frame's indirect diffuse light from Split Radiance Cascades (passes/lighting/split_rc_cs.shader), a texel per pixel
+// of the viewport; 0 while the frame has none. Borealis sets it with the view's constants (RenderFrame.SetViewConstants).
+int g_nGlobalIlluminationIndex < Attribute( "GlobalIlluminationIndex" ); Default( 0 ); >;
+
+struct GlobalIllumination
+{
+    // Every frame sets its own index, so a child view never reads what was resolved for its parent camera's pixels
+    static bool IsEnabled()
+    {
+        return g_nGlobalIlluminationIndex > 0;
+    }
+
+    // The light the cascades resolved at a pixel of the viewport, as the radiance a diffuse surface there sees, and in
+    // alpha how much of its hemisphere that accounts for: the rest is for whatever ambient light the surface has.
+    static float4 Sample( float4 ScreenPosition )
+    {
+        Texture2D tResolved = Bindless::GetTexture2D( asDynamicUniform( UniformIndex( g_nGlobalIlluminationIndex ) ) );
+        // The texture is the viewport's size, which can sit anywhere in its target
+        return tResolved.Load( int3( ScreenPosition.xy - g_vViewportOffset.xy, 0 ) );
+    }
+};
+
+#endif // GLOBAL_ILLUMINATION_SLANGH

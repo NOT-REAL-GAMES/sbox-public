@@ -10,6 +10,7 @@
 #include "sbox/classes/fog.slangh"
 #include "sbox/classes/dynamic_reflections.slangh"
 #include "sbox/classes/screen_space_ambient_occlusion.slangh"
+#include "sbox/classes/global_illumination.slangh"
 #include "sbox/classes/screen_space_trace.slangh"
 #include "sbox/classes/ambient_light.slangh"
 #include "sbox/classes/env_map.slangh"

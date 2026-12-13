@@ -42,5 +42,6 @@ internal enum GpuPassMaterial
 	OutputFlip,
 	ShadowDebug,
 	IdsView,
+	SplitRc,
 	Count,
 }

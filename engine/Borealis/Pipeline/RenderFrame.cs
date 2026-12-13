@@ -89,6 +89,12 @@ internal sealed class RenderFrame
 	public GpuTexture Normals { get; internal set; }
 
 	/// <summary>
+	/// The viewport's indirect diffuse light while Split Radiance Cascades light this frame, or null
+	/// (<see cref="SplitRadianceCascades.BeginFrame"/>).
+	/// </summary>
+	public GpuTexture GlobalIllumination { get; internal set; }
+
+	/// <summary>
 	/// Accumulated segment draw counts.
 	/// </summary>
 	internal RenderStats Recorded;
@@ -108,6 +114,7 @@ internal sealed class RenderFrame
 	static readonly StringToken TimeAttribute = new( "Time" );
 	static readonly StringToken DisableScreenSpaceEffects = new( "DisableScreenSpaceEffects" );
 	static readonly StringToken SimpleEnvMaps = new( "SimpleEnvMaps" );
+	static readonly StringToken GlobalIlluminationIndex = new( "GlobalIlluminationIndex" );
 
 	/// <summary>
 	/// Start a frame of <paramref name="world"/> through <paramref name="view"/>.
@@ -124,6 +131,7 @@ internal sealed class RenderFrame
 		Skybox = null;
 		ContactShadowMask = null;
 		Normals = null;
+		GlobalIllumination = null;
 		Recorded = default;
 		ColorBeforeOpaque = !System.IsSkyboxSystem && stages is not null && stages.DrawsAt( RenderStage.AfterDepthPrepass );
 
@@ -165,6 +173,7 @@ internal sealed class RenderFrame
 		Skybox = null;
 		ContactShadowMask = null;
 		Normals = null;
+		GlobalIllumination = null;
 	}
 
 	/// <summary>
@@ -176,6 +185,9 @@ internal sealed class RenderFrame
 		context.Attributes.Set( TimeAttribute, Time );
 		context.Attributes.Set( DisableScreenSpaceEffects, IsSkybox || Stages is null );
 		context.Attributes.Set( SimpleEnvMaps, View.SimpleEnvMaps ? 1 : 0 );
+
+		// Every frame names its own, or none: the attributes outlive the frame (GlobalIllumination::Sample)
+		context.Attributes.Set( GlobalIlluminationIndex, GlobalIllumination?.BindlessIndex ?? 0 );
 		constants = new ViewConstants();
 		View.FillConstants( ref constants, Output.Size, Time, Output.Samples, DepthMin, DepthMax );
 

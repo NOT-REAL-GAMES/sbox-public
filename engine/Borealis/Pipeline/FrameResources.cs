@@ -26,6 +26,11 @@ internal enum FrameResources : ushort
 	BloomObjects = 1 << 2,
 
 	/// <summary>
+	/// The view's indirect diffuse light from Split Radiance Cascades (<see cref="GlobalIlluminationLayer"/>).
+	/// </summary>
+	GlobalIllumination = 1 << 3,
+
+	/// <summary>
 	/// Glass's depth for the frame copy's mask (<see cref="RefractionStencilLayer"/>).
 	/// </summary>
 	RefractionStencil = 1 << 4,

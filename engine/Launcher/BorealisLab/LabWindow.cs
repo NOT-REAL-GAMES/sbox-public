@@ -281,6 +281,7 @@ internal sealed class LabView
 		Preset = preset;
 		lab = LabWorld.Build( preset, content );
 		renderer = new RenderSystem();
+		host.Illumination = new GlobalIlluminationSettings { Enabled = preset.GlobalIllumination || Args.Has( "-gi" ) };
 		Resize( size );
 		lookingAway = false;
 		nextCut = cutSeconds > 0 ? RealTime.Now + cutSeconds : double.MaxValue;

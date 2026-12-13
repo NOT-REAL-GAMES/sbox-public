@@ -49,6 +49,9 @@ public sealed partial class RenderSystem
 			contactShadows,
 			new EarlyStageLayer( RenderStage.AfterDepthPrepass, StageQueue.Graphics ),
 			reflections,
+
+			// Indirect diffuse light from this frame's depth and the last frame's colour, before anything is shaded.
+			new GlobalIlluminationLayer(),
 			new ShadowLayer(),
 			new ShadowsReadyLayer(),
 
@@ -75,6 +78,9 @@ public sealed partial class RenderSystem
 
 			new Skybox3DLayer(),
 			new SkyLayer(),
+
+			// The lit surfaces and the sky, for the next frame's global illumination rays.
+			new GlobalIlluminationHistoryLayer(),
 			new StageLayer( RenderStage.AfterSkybox ),
 
 			// Decals sample scene depth.

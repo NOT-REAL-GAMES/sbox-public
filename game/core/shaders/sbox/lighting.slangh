@@ -909,6 +909,17 @@ void CalculateIndirectLighting( inout LightingTerms_t lightingTerms, const Final
 	if ( vDdgi.a > 0.0f )
 		lightingTerms.vIndirectDiffuse = vDdgi.rgb + ( 1.0f - vDdgi.a ) * lightingTerms.vIndirectDiffuse;
 
+#if ( !S_TRANSLUCENT )
+	// Split Radiance Cascades over whatever ambient light there is, by how much of the hemisphere they resolved. They carry
+	// their own occlusion, down to cascade -1's, so screen-space occlusion applies only to what they left
+	if ( GlobalIllumination::IsEnabled() )
+	{
+		float4 vGlobalIllumination = GlobalIllumination::Sample( vPositionSs );
+		lightingTerms.vIndirectDiffuse = vGlobalIllumination.rgb + ( 1.0f - vGlobalIllumination.a ) * lightingTerms.vIndirectDiffuse;
+		lightingTerms.flDynamicAmbientOcclusion = lerp( lightingTerms.flDynamicAmbientOcclusion, 1.0f, vGlobalIllumination.a );
+	}
+#endif
+
 	// Indirect light through the back face
 	lightingTerms.vTransmissive += vTransmissiveMask * lightingTerms.vIndirectDiffuse;
 

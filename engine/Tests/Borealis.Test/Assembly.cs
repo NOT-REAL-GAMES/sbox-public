@@ -46,6 +46,13 @@ internal sealed class HeadlessRenderHost : Borealis.RenderHost
 
 	public override bool VolumetricFog => VolumetricFogOn;
 
+	/// <summary>
+	/// Split Radiance Cascades, for the tests of them, which are [DoNotParallelize] and turn them off after.
+	/// </summary>
+	public static Borealis.GlobalIlluminationSettings Illumination { get; set; }
+
+	public override Borealis.GlobalIlluminationSettings GlobalIllumination => Illumination;
+
 	/// <summary>The fog's froxels (<see cref="VolumetricFogSize"/>), for the tests of the fog quality.</summary>
 	public static Vector3Int FogSize { get; set; } = Borealis.VolumetricFog.DefaultSize;
 

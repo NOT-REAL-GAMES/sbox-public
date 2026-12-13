@@ -7,6 +7,7 @@ internal readonly struct FrameSettings
 {
 	public bool AsyncCompute { get; init; }
 	public bool ContactShadows { get; init; }
+	public GlobalIlluminationSettings GlobalIllumination { get; init; }
 	public bool VolumetricFog { get; init; }
 	public Vector3Int VolumetricFogSize { get; init; }
 	public bool OcclusionCulling { get; init; }
@@ -22,6 +23,7 @@ internal readonly struct FrameSettings
 	{
 		AsyncCompute = host.AsyncCompute,
 		ContactShadows = host.ContactShadows,
+		GlobalIllumination = host.GlobalIllumination,
 		VolumetricFog = host.VolumetricFog,
 		VolumetricFogSize = host.VolumetricFogSize,
 		OcclusionCulling = host.OcclusionCulling,

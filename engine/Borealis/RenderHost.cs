@@ -84,6 +84,11 @@ public class RenderHost
 	public virtual bool ContactShadows => true;
 
 	/// <summary>
+	/// Indirect diffuse light by Split Radiance Cascades, for the views that can have it. Off by default. Read once per view.
+	/// </summary>
+	public virtual GlobalIlluminationSettings GlobalIllumination => default;
+
+	/// <summary>
 	/// Enable volumetric fog for views whose scene supplies it. Read once per view.
 	/// </summary>
 	public virtual bool VolumetricFog => true;

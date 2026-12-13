@@ -132,6 +132,12 @@ internal record LabPreset
 	/// </summary>
 	public float? CameraDistance { get; init; }
 
+	/// <summary>
+	/// Indirect diffuse light by Split Radiance Cascades (<c>RenderHost.GlobalIllumination</c>), which -gi turns on for any
+	/// preset: the sun's light off the floor and the boxes onto each other, settling over the first frames.
+	/// </summary>
+	public bool GlobalIllumination { get; init; }
+
 	public bool HasLocalLights => Lights > 0 || Spot;
 }
 
@@ -180,6 +186,7 @@ internal static class LabPresets
 		new() { Name = "Cubemap Fog", Group = "Environment", Grid = 30, Floor = true, CubemapFog = true, SunDirection = SideSun },
 		new() { Name = "Legacy Combined Fog", Group = "Environment", Grid = 30, Floor = true, GradientFog = true, CubemapFog = true, SunDirection = SideSun },
 		new() { Name = "Image Based Ambient", Group = "Environment", Models = ["models/dev/sphere.vmdl"], Grid = 4, Floor = true, EnvMap = true, ImageBasedAmbient = true, SunDirection = SideSun },
+		new() { Name = "Global Illumination", Group = "Environment", Grid = 4, Floor = true, SunDirection = SideSun, GlobalIllumination = true },
 		new() { Name = "Sky", Group = "Environment", Models = ["models/dev/sphere.vmdl"], Grid = 4, Floor = true, Material = "materials/dev/dev_metal_rough10.vmat", Sky = "materials/skybox/skybox_day_01.vmat", ImageBasedAmbient = true, SunDirection = SideSun },
 
 		// Blending: translucent boxes overlapping each other and opaque ones, lit, shadowed and fogged - a lit

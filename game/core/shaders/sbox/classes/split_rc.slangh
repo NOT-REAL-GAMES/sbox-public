@@ -1,0 +1,414 @@
+// Split Radiance Cascades: the probe structure its compute passes share (passes/lighting/split_rc_cs.shader).
+//
+// After Freeman, Sannikov and Pitt-Francis, "Split Radiance Cascades: Real-Time Global Illumination via Sparse Radiance
+// Probes" (arXiv 2607.20384). Section and algorithm numbers below are the paper's.
+//
+// The layout here is mirrored by Borealis (engine/Borealis/Pipeline/GlobalIllumination/SplitRcMath.cs): change both.
+#ifndef SPLIT_RC_SLANGH
+#define SPLIT_RC_SLANGH
+
+// N = 4 cascades, branching K = 4 and length scaling l = 4 (section 7)
+#define RC_CASCADES 4u
+
+// A cascade's directions are a 2T by T grid over the equal-area map, T = 4 at cascade 0 and doubling each cascade:
+// 32, 128, 512 and 2048 directions
+#define RC_BASE_THETA 4u
+#define RC_BASE_DIRS 32u
+
+// Levels of detail a key can name (section 4.1)
+#define RC_MAX_LOD 16u
+
+// No probe: an index that isn't one
+#define RC_NONE 0xffffffffu
+
+// Slots tried before a hashmap lookup gives up. The maps hold twice their pool, so runs this long don't happen
+#define RC_MAX_PROBE 32u
+
+// A probe's record: its key, the frame that last used it, this frame's rays and where they start in the R2 sequence, then
+// the eight probes of the cascade above that surround it (the nearest first)
+#define RC_PROBE_BYTES 48u
+#define RC_PROBE_KEY 0u
+#define RC_PROBE_USED 4u
+#define RC_PROBE_RAYS 8u
+#define RC_PROBE_OFFSET 12u
+#define RC_PROBE_PARENTS 16u
+
+// A direction's deposits: red, green and blue sums in fixed point, then its rays in the low half of a word and those that
+// passed through the interval in the high half
+#define RC_ACCUM_BYTES 16u
+
+// A merged cone: half floats, radiance then how much of the cone is resolved. A negative alpha is a direction no ray gave
+#define RC_MERGED_BYTES 8u
+
+// Fixed point radiance, and the most one ray deposits: with the deposit limit the sums stay inside a word, and one ray
+// that lands on the sun's disc or a highlight doesn't light its probe for the frames its deposit is kept
+#define RC_RADIANCE_SCALE 4096.0
+#define RC_RADIANCE_MAX 64.0
+
+// The c0 irradiance atlas: a 6x6 octahedral map and a texel of border around it for each probe (section 6, Shading)
+#define RC_ATLAS_TILE 8u
+#define RC_ATLAS_INNER 6.0
+#define RC_ATLAS_TILES_PER_ROW 256u
+
+struct SplitRcConstants_t
+{
+	// x: cascade 0's probe spacing at LOD 0, y: the distance LOD 0 ends at, z: cascade 0's ray length over its spacing
+	// (t0), w: where the next LOD starts, as a fraction of that distance (the overlap, section 4.1)
+	float4 Grid;
+	// xyz: the camera, w: cascade -1's reach over cascade 0's spacing, 0 for none
+	float4 Camera;
+	// xy: this frame's offset of the R2 sequence
+	float4 Jitter;
+	// x: the frame, y: frames a probe outlives its last use, z: pixels between rays, w: the cascade this dispatch works on
+	int4 Frame;
+	// xy: the viewport in pixels, zw: the rays' grid
+	int4 Size;
+	// x: rays of history a direction keeps, y: rays after which a direction takes no more this frame, z: the debug view,
+	// w: whether there is a lit frame to read radiance from
+	int4 Limits;
+	// The probes in each cascade's pool: powers of two
+	int4 Pools;
+	// xy: this frame's ray pixel within each block of pixels
+	int4 Ray;
+};
+
+cbuffer SplitRcConstants
+{
+	SplitRcConstants_t g_Rc;
+};
+
+// Every cascade's part of each buffer follows the one before it
+RWByteAddressBuffer g_RcHash < Attribute( "SplitRcHash" ); >;		// key, probe index
+RWByteAddressBuffer g_RcProbes < Attribute( "SplitRcProbes" ); >;	// RC_PROBE_BYTES each
+RWByteAddressBuffer g_RcFree < Attribute( "SplitRcFree" ); >;		// a count, then that many free probe indices
+RWByteAddressBuffer g_RcAccum < Attribute( "SplitRcAccum" ); >;		// RC_ACCUM_BYTES for each direction of each probe
+RWByteAddressBuffer g_RcMerged < Attribute( "SplitRcMerged" ); >;	// RC_MERGED_BYTES for each merged direction of each probe
+
+//
+// Layout
+//
+
+uint RcFrame() { return (uint)g_Rc.Frame.x; }
+uint RcPool( uint nCascade ) { return (uint)g_Rc.Pools[nCascade]; }
+
+// Directions of a cascade, and of what it keeps merged: cascade 0 its own cones, the others theirs averaged four to one,
+// which is all the cascade below reads (pre-averaging, section 6)
+uint RcDirs( uint nCascade ) { return RC_BASE_DIRS << ( 2u * nCascade ); }
+uint RcMergedDirs( uint nCascade ) { return nCascade == 0u ? RC_BASE_DIRS : RcDirs( nCascade - 1u ); }
+
+uint RcProbeBase( uint nCascade )
+{
+	uint nBase = 0;
+	for ( uint i = 0; i < nCascade; i++ )
+		nBase += RcPool( i );
+	return nBase;
+}
+
+uint RcAccumBase( uint nCascade )
+{
+	uint nBase = 0;
+	for ( uint i = 0; i < nCascade; i++ )
+		nBase += RcPool( i ) * RcDirs( i );
+	return nBase;
+}
+
+uint RcMergedBase( uint nCascade )
+{
+	uint nBase = 0;
+	for ( uint i = 0; i < nCascade; i++ )
+		nBase += RcPool( i ) * RcMergedDirs( i );
+	return nBase;
+}
+
+uint RcProbeAt( uint nCascade, uint nProbe ) { return ( RcProbeBase( nCascade ) + nProbe ) * RC_PROBE_BYTES; }
+uint RcAccumAt( uint nCascade, uint nProbe, uint nDir ) { return ( RcAccumBase( nCascade ) + nProbe * RcDirs( nCascade ) + nDir ) * RC_ACCUM_BYTES; }
+uint RcMergedAt( uint nCascade, uint nProbe, uint nDir ) { return ( RcMergedBase( nCascade ) + nProbe * RcMergedDirs( nCascade ) + nDir ) * RC_MERGED_BYTES; }
+
+// A cascade's hashmap: twice its pool in slots of a key and a probe index
+uint RcHashSlots( uint nCascade ) { return RcPool( nCascade ) * 2u; }
+uint RcHashAt( uint nCascade, uint nSlot ) { return ( RcProbeBase( nCascade ) * 2u + nSlot ) * 8u; }
+
+// A cascade's free list: its count, then its indices
+uint RcFreeAt( uint nCascade ) { return ( RcProbeBase( nCascade ) + nCascade ) * 4u; }
+
+//
+// Keys: a probe's cell, wrapped, and its LOD. A LOD's probes lie within a shell around the camera far fewer cells across
+// than the wrap (SplitRcMath.MaxLodDistance), so a key names one probe. The paper's keys are 64 bits; these fit the 32
+// that buffer atomics have.
+//
+
+uint RcAxisMask( uint nCascade ) { return ( 512u >> nCascade ) - 1u; }
+
+uint RcMakeKey( int3 vCell, uint nCascade, uint nLod )
+{
+	uint3 c = uint3( vCell ) & RcAxisMask( nCascade );
+	return 0x80000000u | ( nLod << 27 ) | ( c.z << 18 ) | ( c.y << 9 ) | c.x;
+}
+
+int3 RcKeyCell( uint nKey ) { return int3( nKey & 511u, ( nKey >> 9 ) & 511u, ( nKey >> 18 ) & 511u ); }
+uint RcKeyLod( uint nKey ) { return ( nKey >> 27 ) & 15u; }
+
+// The probe of the cascade above nearest a probe of nCascade: the cell that holds it (Nearest, algorithm 1)
+uint RcParentKey( uint nKey, uint nCascade ) { return RcMakeKey( RcKeyCell( nKey ) >> 1, nCascade + 1u, RcKeyLod( nKey ) ); }
+
+float RcSpacing( uint nCascade, uint nLod ) { return g_Rc.Grid.x * float( 1u << ( nCascade + nLod ) ); }
+
+// Where a cascade's interval ends: t0 times four a cascade, and the last has no end (it takes the sky). LODs scale it
+// with the spacing.
+float RcIntervalEnd( uint nCascade, uint nLod )
+{
+	if ( nCascade + 1u >= RC_CASCADES )
+		return 1e30;
+	return g_Rc.Grid.z * g_Rc.Grid.x * float( 1u << nLod ) * float( 1u << ( 2u * nCascade ) );
+}
+
+// Where cascade 0's interval starts: nowhere, or cascade -1's reach (section 7.1)
+float RcIntervalStart( uint nLod ) { return g_Rc.Camera.w * g_Rc.Grid.x * float( 1u << nLod ); }
+
+// A position's LOD, from the binary logarithm of its Chebyshev distance to the camera, and how far into the overlap with
+// the next LOD it is (section 4.1)
+void RcSelectLod( float3 vPositionWs, out uint nLod, out float flBlend )
+{
+	float3 vOffset = abs( vPositionWs - g_Rc.Camera.xyz );
+	float flDistance = max( vOffset.x, max( vOffset.y, vOffset.z ) );
+	// LOD 0 to Grid.y, and each LOD after it to twice the one before
+	float flLevel = max( log2( max( flDistance, 1e-6 ) / g_Rc.Grid.y ) + 1.0, 0.0 );
+	nLod = min( (uint)flLevel, RC_MAX_LOD - 2u );
+	float flBand = max( -log2( clamp( g_Rc.Grid.w, 0.5, 0.999 ) ), 1e-3 );
+	flBlend = saturate( ( flLevel - float( nLod ) - ( 1.0 - flBand ) ) / flBand );
+}
+
+int3 RcCell( float3 vPositionWs, uint nCascade, uint nLod ) { return int3( floor( vPositionWs / RcSpacing( nCascade, nLod ) ) ); }
+
+//
+// Hashmaps: linear probing, inserted with a compare and exchange. They're cleared and filled again from the probes every
+// frame, so nothing is ever removed from one (section 6, Hashmap).
+//
+
+uint RcHashKey( uint nKey )
+{
+	nKey ^= nKey >> 16;
+	nKey *= 0x7feb352du;
+	nKey ^= nKey >> 15;
+	nKey *= 0x846ca68bu;
+	nKey ^= nKey >> 16;
+	return nKey;
+}
+
+// The probe a key names, or RC_NONE
+uint RcFind( uint nCascade, uint nKey )
+{
+	uint nMask = RcHashSlots( nCascade ) - 1u;
+	uint nSlot = RcHashKey( nKey ) & nMask;
+	for ( uint i = 0; i < RC_MAX_PROBE; i++ )
+	{
+		uint nAt = RcHashAt( nCascade, nSlot );
+		uint nHeld = g_RcHash.Load( nAt );
+		if ( nHeld == nKey )
+			return g_RcHash.Load( nAt + 4u );
+		if ( nHeld == 0u )
+			return RC_NONE;
+		nSlot = ( nSlot + 1u ) & nMask;
+	}
+
+	return RC_NONE;
+}
+
+// Put a key in its map unless it's there. Whoever puts it there gives it nValue, which nothing reads before the pass ends.
+// False when the map had no room near the key.
+bool RcInsert( uint nCascade, uint nKey, uint nValue )
+{
+	uint nMask = RcHashSlots( nCascade ) - 1u;
+	uint nSlot = RcHashKey( nKey ) & nMask;
+	for ( uint i = 0; i < RC_MAX_PROBE; i++ )
+	{
+		uint nAt = RcHashAt( nCascade, nSlot );
+		uint nHeld;
+		g_RcHash.InterlockedCompareExchange( nAt, 0u, nKey, nHeld );
+		if ( nHeld == 0u )
+		{
+			g_RcHash.Store( nAt + 4u, nValue );
+			return true;
+		}
+
+		if ( nHeld == nKey )
+			return true;
+		nSlot = ( nSlot + 1u ) & nMask;
+	}
+
+	return false;
+}
+
+//
+// The free list. A pass either gives probes back or takes them, never both.
+//
+
+void RcPushFree( uint nCascade, uint nProbe )
+{
+	uint nAt = RcFreeAt( nCascade );
+	uint nCount;
+	g_RcFree.InterlockedAdd( nAt, 1u, nCount );
+	g_RcFree.Store( nAt + 4u + nCount * 4u, nProbe );
+}
+
+bool RcPopFree( uint nCascade, out uint nProbe )
+{
+	nProbe = RC_NONE;
+	uint nAt = RcFreeAt( nCascade );
+	uint nCount;
+	g_RcFree.InterlockedAdd( nAt, 0xffffffffu, nCount );
+	if ( (int)nCount <= 0 )
+	{
+		g_RcFree.InterlockedAdd( nAt, 1u, nCount );
+		return false;
+	}
+
+	nProbe = g_RcFree.Load( nAt + 4u + ( nCount - 1u ) * 4u );
+	return true;
+}
+
+//
+// Directions: the equal-area map of the sphere onto the unit square (algorithm 2)
+//
+
+float2 RcEncodeDir( float3 vDir )
+{
+	float flPhi = atan2( vDir.y, vDir.x );
+	return float2( frac( flPhi / 6.28318530718 ), saturate( ( vDir.z + 1.0 ) * 0.5 ) );
+}
+
+float3 RcDecodeDir( float2 vUv )
+{
+	float flPhi = vUv.x * 6.28318530718;
+	float z = 2.0 * vUv.y - 1.0;
+	float r = sqrt( max( 1.0 - z * z, 0.0 ) );
+	return float3( r * cos( flPhi ), r * sin( flPhi ), z );
+}
+
+uint RcPart1By1( uint x )
+{
+	x &= 0x0000ffffu;
+	x = ( x ^ ( x << 8 ) ) & 0x00ff00ffu;
+	x = ( x ^ ( x << 4 ) ) & 0x0f0f0f0fu;
+	x = ( x ^ ( x << 2 ) ) & 0x33333333u;
+	x = ( x ^ ( x << 1 ) ) & 0x55555555u;
+	return x;
+}
+
+uint RcCompact1By1( uint x )
+{
+	x &= 0x55555555u;
+	x = ( x ^ ( x >> 1 ) ) & 0x33333333u;
+	x = ( x ^ ( x >> 2 ) ) & 0x0f0f0f0fu;
+	x = ( x ^ ( x >> 4 ) ) & 0x00ff00ffu;
+	x = ( x ^ ( x >> 8 ) ) & 0x0000ffffu;
+	return x;
+}
+
+// A direction's index in a cascade, in Morton order: the four directions of the cascade above that merge into direction
+// d of this one are 4d to 4d + 3 there (section 6, Merging)
+uint RcDirIndex( float2 vUv, uint nCascade )
+{
+	uint nTheta = RC_BASE_THETA << nCascade;
+	uint2 vGrid = uint2( 2u * nTheta, nTheta );
+	uint2 c = min( uint2( saturate( vUv ) * float2( vGrid ) ), vGrid - 1u );
+	return RcPart1By1( c.x ) | ( RcPart1By1( c.y ) << 1 );
+}
+
+// The direction at the middle of an index's cell
+float3 RcIndexDir( uint nIndex, uint nCascade )
+{
+	uint nTheta = RC_BASE_THETA << nCascade;
+	float2 c = float2( RcCompact1By1( nIndex ), RcCompact1By1( nIndex >> 1 ) );
+	return RcDecodeDir( ( c + 0.5 ) / float2( 2u * nTheta, nTheta ) );
+}
+
+// The R2 low-discrepancy sequence, in fixed point so far terms keep their precision (section 5.1)
+float2 RcR2( uint nIndex )
+{
+	return float2( nIndex * 3242174889u, nIndex * 2447445414u ) * ( 1.0 / 4294967296.0 );
+}
+
+//
+// Octahedral map, for the irradiance atlas
+//
+
+float2 RcOctEncode( float3 vDir )
+{
+	vDir /= abs( vDir.x ) + abs( vDir.y ) + abs( vDir.z );
+	float2 vOct = vDir.z >= 0.0 ? vDir.xy : ( 1.0 - abs( vDir.yx ) ) * float2( vDir.x >= 0.0 ? 1.0 : -1.0, vDir.y >= 0.0 ? 1.0 : -1.0 );
+	return vOct * 0.5 + 0.5;
+}
+
+float3 RcOctDecode( float2 vUv )
+{
+	float2 f = vUv * 2.0 - 1.0;
+	float3 n = float3( f.x, f.y, 1.0 - abs( f.x ) - abs( f.y ) );
+	float t = saturate( -n.z );
+	n.x += n.x >= 0.0 ? -t : t;
+	n.y += n.y >= 0.0 ? -t : t;
+	return normalize( n );
+}
+
+// A point just outside the map is the one across its edge: mirrored along the edge
+float2 RcOctWrap( float2 vUv )
+{
+	if ( vUv.x < 0.0 )
+		vUv = float2( -vUv.x, 1.0 - vUv.y );
+	else if ( vUv.x > 1.0 )
+		vUv = float2( 2.0 - vUv.x, 1.0 - vUv.y );
+
+	if ( vUv.y < 0.0 )
+		vUv = float2( 1.0 - vUv.x, -vUv.y );
+	else if ( vUv.y > 1.0 )
+		vUv = float2( 1.0 - vUv.x, 2.0 - vUv.y );
+
+	return vUv;
+}
+
+// Where a probe's tile starts in the atlas, in texels
+uint2 RcAtlasTile( uint nProbe ) { return uint2( nProbe % RC_ATLAS_TILES_PER_ROW, nProbe / RC_ATLAS_TILES_PER_ROW ) * RC_ATLAS_TILE; }
+
+//
+// Merged cones
+//
+
+float4 RcLoadMerged( uint nAt )
+{
+	uint a = g_RcMerged.Load( nAt );
+	uint b = g_RcMerged.Load( nAt + 4u );
+	return float4( f16tof32( a & 0xffffu ), f16tof32( a >> 16 ), f16tof32( b & 0xffffu ), f16tof32( b >> 16 ) );
+}
+
+void RcStoreMerged( uint nAt, float4 vCone )
+{
+	g_RcMerged.Store( nAt, f32tof16( vCone.x ) | ( f32tof16( vCone.y ) << 16 ) );
+	g_RcMerged.Store( nAt + 4u, f32tof16( vCone.z ) | ( f32tof16( vCone.w ) << 16 ) );
+}
+
+// The weight of one of a probe's eight surrounding probes in the cascade above, the nearest first. A probe sits a quarter
+// of the way from its nearest parent to the next, on each axis
+float RcParentWeight( uint nCorner )
+{
+	float3 w = float3( ( nCorner & 1u ) != 0u ? 0.25 : 0.75, ( nCorner & 2u ) != 0u ? 0.25 : 0.75, ( nCorner & 4u ) != 0u ? 0.25 : 0.75 );
+	return w.x * w.y * w.z;
+}
+
+// That parent's cell, from the probe's own: the nearest is the cell that holds it, the others the cells on the side of it
+// the probe is on
+int3 RcParentCell( int3 vCell, uint nCorner )
+{
+	int3 vSide = ( vCell & 1 ) * 2 - 1;
+	int3 vStep = int3( nCorner & 1u, ( nCorner >> 1 ) & 1u, ( nCorner >> 2 ) & 1u );
+	return ( vCell >> 1 ) + vSide * vStep;
+}
+
+uint RcRandom( uint2 vPixel, uint nSalt )
+{
+	uint n = vPixel.x * 0x9e3779b1u ^ ( vPixel.y * 0x85ebca77u ) ^ ( nSalt * 0xc2b2ae3du );
+	return RcHashKey( n );
+}
+
+float RcRandomFloat( uint2 vPixel, uint nSalt ) { return float( RcRandom( vPixel, nSalt ) >> 8 ) * ( 1.0 / 16777216.0 ); }
+
+#endif // SPLIT_RC_SLANGH

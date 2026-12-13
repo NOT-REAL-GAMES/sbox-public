@@ -22,6 +22,7 @@ public abstract class GpuDevice
 		GpuPassMaterial.OutputFlip => "shaders/passes/frame/copytexture.shader",
 		GpuPassMaterial.ShadowDebug => "shaders/tools/debug/debug_shadow_map.shader",
 		GpuPassMaterial.IdsView => "shaders/tools/debug/debug_show_texture.shader",
+		GpuPassMaterial.SplitRc => "shaders/passes/lighting/split_rc_cs.shader",
 		_ => throw new ArgumentOutOfRangeException( nameof( pass ) ),
 	} );
 
