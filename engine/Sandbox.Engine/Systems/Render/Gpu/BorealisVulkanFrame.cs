@@ -84,7 +84,7 @@ internal sealed class BorealisVulkanFrame : IDisposable, IDeferredFrameDepth
 	[
 		"ShadowFilterQuality", "ToolsVisMode", "LightModulatorsDisabled", "LightModulators_Enabled", "DDGI_Enabled",
 		"DisableScreenSpaceEffects", "DisableScreenSpaceShadows", "NormalsTextureIndex", "IsReflection", "ReflectionShadows", "NeedsDepthNormals",
-		"CubemapFogColor", "SimpleEnvMaps",
+		"CubemapFogColor", "SimpleEnvMaps", "GlobalIlluminationIndex",
 	];
 
 	/// <summary>Set <see cref="ViewSettings"/> the frame has (<paramref name="frame"/>, its attributes) on <paramref name="into"/>.</summary>
