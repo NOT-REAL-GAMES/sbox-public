@@ -23,4 +23,7 @@ public enum UpscalerMode
 
 	/// <summary>NVIDIA Deep Learning Super Sampling — temporal AI upscaler. NVIDIA hardware only.</summary>
 	DLSS = 4,
+
+	/// <summary>KRU 27 — spatial upscaler (limited plane, edge-aware diffusion, area back-projection). Runs on any GPU.</summary>
+	KRU = 5,
 }

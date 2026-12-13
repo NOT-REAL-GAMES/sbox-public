@@ -134,7 +134,7 @@ public partial class RenderSettings
 	const string RenderScaleKey = "render.scale";
 
 	/// <summary>
-	/// Render-resolution scale used by Off (including MSAA and CMAA2) and FSR1 (40-100%).
+	/// Render-resolution scale used by Off (including MSAA and CMAA2), FSR1 and KRU (40-100%).
 	/// </summary>
 	public float RenderScale
 	{
@@ -147,7 +147,7 @@ public partial class RenderSettings
 		}
 	}
 
-	/// <summary>Render scale used by Off and FSR1 modes.</summary>
+	/// <summary>Render scale used by Off, FSR1 and KRU modes.</summary>
 	[Obsolete( "Use RenderScale" )]
 	public float UpscalerRenderScale
 	{

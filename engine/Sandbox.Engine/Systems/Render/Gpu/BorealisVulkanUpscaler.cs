@@ -5,12 +5,20 @@ namespace Sandbox;
 
 /// <summary>
 /// Upscales scene colour and depth to display resolution before post processing. FSR3 and DLSS use jitter and motion
-/// vectors.
+/// vectors. KRU is KRU 27's spatial upscaler. Without an upscaler, <c>r_supersample</c> over one draws the scene larger than
+/// the display and brings it down through TENT's 2x2 tent.
 /// </summary>
 internal sealed class BorealisVulkanUpscaler : IDisposable
 {
 	/// <summary>Native's <c>EUpscalerMode</c>.</summary>
-	internal enum Mode { Off = 0, Stretch = 1, Fsr1 = 2, Fsr3 = 3, Dlss = 4 }
+	internal enum Mode { Off = 0, Stretch = 1, Fsr1 = 2, Fsr3 = 3, Dlss = 4, Kru = 5, Tent = 6 }
+
+	/// <summary>
+	/// The scene drawn this many times the display's size each way and resolved down through TENT's tent, when no upscaler
+	/// is selected. One draws at the display size; TENT covers up to three.
+	/// </summary>
+	[ConVar( "r_supersample", Saved = true, Min = 1, Max = 3, Help = "Supersample the scene by this much each way and resolve it with TENT's tent filter (1 = off, 1-3). Only without an upscaler." )]
+	internal static float Supersample { get; set; } = 1.0f;
 
 	static readonly StringToken FsrInput = "FsrInput";
 	static readonly StringToken FsrOutput = "FsrOutput";
@@ -19,6 +27,19 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	static readonly StringToken FsrOutputSize = "FsrOutputSize";
 	static readonly StringToken FsrRcasAttenuation = "FsrRcasAttenuation";
 	static readonly StringToken SourceDepth = "SourceDepth";
+	static readonly StringToken KruSource = "KruSource";
+	static readonly StringToken KruImage = "KruImage";
+	static readonly StringToken KruLevels = "KruLevels";
+	static readonly StringToken KruError = "KruError";
+	static readonly StringToken KruOutput = "KruOutput";
+	static readonly StringToken KruInputSize = "KruInputSize";
+	static readonly StringToken KruOutputSize = "KruOutputSize";
+	static readonly StringToken KruExposure = "KruExposure";
+	static readonly StringToken KruPass = "D_KRU_PASS";
+	static readonly StringToken TentSource = "TentSource";
+	static readonly StringToken TentOutput = "TentOutput";
+	static readonly StringToken TentInputSize = "TentInputSize";
+	static readonly StringToken TentOutputSize = "TentOutputSize";
 
 	// FSR1 works in 16x16 tiles, 64 threads each
 	const int Fsr1TileSize = 16;
@@ -43,7 +64,8 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 
 	static (Mode Mode, float Scale) ReadSettings()
 	{
-		var mode = (Mode)Math.Clamp( ConVarSystem.GetInt( "r_upscaling", 0, true ), 0, (int)Mode.Dlss );
+		// r_upscaling selects up to KRU; TENT follows from r_supersample alone
+		var mode = (Mode)Math.Clamp( ConVarSystem.GetInt( "r_upscaling", 0, true ), 0, (int)Mode.Kru );
 		if ( mode == Mode.Stretch ) mode = Mode.Off;
 
 		var scale = mode switch
@@ -59,6 +81,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			Mode.Fsr3 => Math.Clamp( ConVarSystem.GetFloat( "r_fsr3_sharpness", 0.5f, true ), 0.0f, 1.0f ),
 			_ => 0,
 		};
+
+		if ( mode == Mode.Off && Math.Clamp( Supersample, 1.0f, 3.0f ) is var supersample && supersample > 1.0f )
+			return (Mode.Tent, supersample);
 
 		if ( mode == Mode.Off && scale < 1.0f ) mode = Mode.Stretch;
 		return (mode, scale);
@@ -94,8 +119,11 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	/// <summary>Whether a temporal upscaler (FSR3, DLSS) runs this frame: the frame is jittered.</summary>
 	public bool IsTemporal => temporal is not null && Active is Mode.Fsr3 or Mode.Dlss;
 
-	/// <summary>Whether the scene renders single-sampled: every mode but the stretch, as native turns MSAA off for them.</summary>
-	public bool SingleSampled => Active is Mode.Fsr1 or Mode.Fsr3 or Mode.Dlss;
+	/// <summary>
+	/// Whether the scene renders single-sampled: every mode but the stretch, as native turns MSAA off for them. TENT is the
+	/// anti-aliasing when it supersamples.
+	/// </summary>
+	public bool SingleSampled => Active is Mode.Fsr1 or Mode.Fsr3 or Mode.Dlss or Mode.Kru or Mode.Tent;
 
 	/// <summary>This frame's jitter in pixels (temporal modes), and as a clip-space offset for the projection.</summary>
 	public Vector2 Jitter { get; private set; }
@@ -118,8 +146,10 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	Texture output, intermediate, depth, motionVectors, temporalDepth;
 	RenderTarget depthTarget, motionTarget, temporalDepthTarget;
 	static Material motionMaterial;
-	ComputeShader easu, rcas;
-	RenderAttributes easuAttributes, rcasAttributes, depthAttributes;
+	ComputeShader easu, rcas, kru, tent;
+	RenderAttributes easuAttributes, rcasAttributes, depthAttributes, tentAttributes;
+	RenderAttributes[] kruAttributes;
+	Texture kruImage, kruError, kruLevels;
 
 	/// <summary>
 	/// Selects render size and jitter before scene rendering. Without temporal history, FSR3 and DLSS fall back to FSR1
@@ -134,6 +164,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			mode = scale < 1.0f ? Mode.Fsr1 : Mode.Off;
 			sharpness = mode == Mode.Fsr1 ? 0.25f : 0;
 		}
+
+		// KRU at the display size has nothing to do
+		if ( mode == Mode.Kru && scale >= 1.0f ) mode = Mode.Off;
 		DisplaySize = display;
 		var render = new Vector2Int( Math.Max( 1, (int)(scale * display.x) ), Math.Max( 1, (int)(scale * display.y) ) );
 
@@ -280,6 +313,25 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			rcasAttributes ??= RenderAttributes.CreateManaged();
 		}
 
+		if ( Active == Mode.Kru )
+		{
+			kruImage = Target( kruImage, DisplaySize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU image" );
+			kruError = Target( kruError, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU error" );
+			kruLevels = Target( kruLevels, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU levels" );
+			kru ??= new ComputeShader( "shaders/passes/frame/kru_spatial_cs.shader" );
+			if ( kruAttributes is null )
+			{
+				kruAttributes = new RenderAttributes[KruPasses];
+				for ( var i = 0; i < KruPasses; i++ ) kruAttributes[i] = RenderAttributes.CreateManaged();
+			}
+		}
+
+		if ( Active == Mode.Tent )
+		{
+			tent ??= new ComputeShader( "shaders/passes/frame/tent_resolve_cs.shader" );
+			tentAttributes ??= RenderAttributes.CreateManaged();
+		}
+
 		if ( temporal is not null )
 		{
 			motionVectors = Target( motionVectors, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan motion vectors" );
@@ -374,6 +426,14 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 				Fsr1( color, renderViewport, displayViewport );
 				break;
 
+			case Mode.Kru:
+				Kru( color, renderViewport, displayViewport, upscaledConstants.ToneMapScalarLinear );
+				break;
+
+			case Mode.Tent:
+				Tent( color, renderViewport, displayViewport );
+				break;
+
 			case Mode.Fsr3:
 			case Mode.Dlss:
 				if ( !temporalReady || !Temporal( color, zNear, verticalFov ) ) backend.StretchBlit( color, renderViewport, output, displayViewport );
@@ -424,6 +484,65 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		rcas.DispatchWithAttributes( rcasAttributes, groups.x * 64, groups.y, 1 );
 	}
 
+	// KRU's passes, as kru_spatial_cs's D_KRU_PASS numbers them
+	const int KruPlane = 0, KruDiffuse = 1, KruResidual = 2, KruCorrect = 3, KruLift = 4, KruLevel = 5;
+
+	// The seven dispatches, each with its own attributes: a pass's textures differ from the last time it ran in the frame
+	const int KruPasses = 7;
+
+	/// <summary>
+	/// KRU 27's spatial upscaler (its live D3D11 path, kru_spatial_cs): a limited plane, a diffusion, and two corrections
+	/// that put back what each source pixel lost over its exact area.
+	/// </summary>
+	void Kru( Texture color, Rect renderViewport, Rect displayViewport, float exposure )
+	{
+		var lowSize = new Vector2( renderViewport.Width, renderViewport.Height );
+		var fullSize = new Vector2( displayViewport.Width, displayViewport.Height );
+		if ( lowSize.x < 1 || lowSize.y < 1 || fullSize.x < 1 || fullSize.y < 1 ) return;
+
+		var low = new Vector2Int( (int)lowSize.x, (int)lowSize.y );
+		var full = new Vector2Int( (int)fullSize.x, (int)fullSize.y );
+
+		void Pass( int index, int pass, Texture image, Texture error, Texture into, Vector2Int size )
+		{
+			var a = kruAttributes[index];
+			a.SetCombo( KruPass, pass );
+			a.Set( KruSource, color );
+			a.Set( KruLevels, into == kruLevels ? kruError : kruLevels );
+			// A pass reads no texture it writes: an unread slot gets one it doesn't touch
+			a.Set( KruImage, image ?? (into == kruImage ? output : kruImage) );
+			a.Set( KruError, error ?? (into == kruError ? output : kruError) );
+			a.Set( KruOutput, into );
+			a.Set( KruInputSize, lowSize );
+			a.Set( KruOutputSize, fullSize );
+			a.Set( KruExposure, exposure );
+			kru.DispatchWithAttributes( a, size.x, size.y, 1 );
+		}
+
+		// Two display-size images: A is kruImage, and B borrows the output until LIFT writes it from A
+		Pass( 0, KruLevel, null, null, kruLevels, low );
+		Pass( 1, KruPlane, null, null, kruImage, full );
+		Pass( 2, KruDiffuse, kruImage, null, output, full );
+		Pass( 3, KruResidual, output, null, kruError, low );
+		Pass( 4, KruCorrect, output, kruError, kruImage, full );
+		Pass( 5, KruResidual, kruImage, null, kruError, low );
+		Pass( 6, KruLift, kruImage, kruError, output, full );
+	}
+
+	/// <summary>TENT: the supersampled scene brought down to the display through the 2x2 tent (tent_resolve_cs).</summary>
+	void Tent( Texture color, Rect renderViewport, Rect displayViewport )
+	{
+		var highSize = new Vector2( renderViewport.Width, renderViewport.Height );
+		var fullSize = new Vector2( displayViewport.Width, displayViewport.Height );
+		if ( highSize.x < 1 || highSize.y < 1 || fullSize.x < 1 || fullSize.y < 1 ) return;
+
+		tentAttributes.Set( TentSource, color );
+		tentAttributes.Set( TentOutput, output );
+		tentAttributes.Set( TentInputSize, highSize );
+		tentAttributes.Set( TentOutputSize, fullSize );
+		tent.DispatchWithAttributes( tentAttributes, (int)fullSize.x, (int)fullSize.y, 1 );
+	}
+
 	bool Temporal( Texture color, float zNear, float verticalFov )
 	{
 		// Wall-clock time between dispatches, clamped as native's (a hitch decays the history hard for one frame otherwise)
@@ -461,10 +580,13 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		temporalDepthTarget?.Dispose();
 		output?.Dispose();
 		intermediate?.Dispose();
+		kruImage?.Dispose();
+		kruError?.Dispose();
+		kruLevels?.Dispose();
 		depth?.Dispose();
 		motionVectors?.Dispose();
 		temporalDepth?.Dispose();
 		depthTarget = motionTarget = temporalDepthTarget = null;
-		output = intermediate = depth = motionVectors = temporalDepth = null;
+		output = intermediate = kruImage = kruError = kruLevels = depth = motionVectors = temporalDepth = null;
 	}
 }
