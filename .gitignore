@@ -100,3 +100,8 @@ engine/TestResults/
 /game/screenshots
 /game/tools
 /game/aftermath_dumps
+game/linux-x64/publish/benchmark.runtimeconfig.json
+game/linux-x64/publish/sbox-dev.runtimeconfig.json
+game/linux-x64/publish/sbox-launcher.runtimeconfig.json
+game/linux-x64/publish/sbox-server.runtimeconfig.json
+game/linux-x64/publish/sbox.runtimeconfig.json
