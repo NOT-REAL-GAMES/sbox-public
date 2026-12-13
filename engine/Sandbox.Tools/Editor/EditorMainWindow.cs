@@ -149,6 +149,8 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 	private Option discard;
 	private Option undoOption;
 	private Option redoOption;
+	private Option showKeyboardOption;
+	private Widget keyboardTarget;
 
 	internal EditorMainWindow()
 	{
@@ -191,6 +193,11 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 			EditMenu.AddOption( "Paste", "content_paste", EditorScene.Paste, "editor.paste" );
 			EditMenu.AddOption( "Paste Special", "content_paste_go", EditorScene.PasteSpecial, "editor.paste-special" );
 			EditMenu.AddOption( "Paste As Child", null, EditorScene.PasteAsChild, "editor.paste-as-child" );
+			if ( OperatingSystem.IsLinux() )
+			{
+				EditMenu.AddSeparator();
+				showKeyboardOption = EditMenu.AddOption( OnScreenKeyboard.MenuText, "keyboard", () => _ = OnScreenKeyboard.ShowAsync( keyboardTarget ) );
+			}
 			EditMenu.AboutToShow += OnEditMenuAboutToShow;
 		}
 
@@ -579,6 +586,11 @@ public class EditorMainWindow : DockWindow, IUndoSystemProvider
 	private void OnEditMenuAboutToShow()
 	{
 		UpdateEditMenu( undoOption, redoOption );
+		if ( showKeyboardOption is not null )
+		{
+			keyboardTarget = OnScreenKeyboard.GetFocusedInput( this );
+			showKeyboardOption.Enabled = OnScreenKeyboard.CanUse( keyboardTarget );
+		}
 	}
 
 	private void OnViewsMenuAboutToShow()

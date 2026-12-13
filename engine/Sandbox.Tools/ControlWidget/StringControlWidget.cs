@@ -57,6 +57,11 @@ public class StringControlWidget : ControlWidget
 		LineEdit.SelectAll();
 	}
 
+	public override void OnLabelContextMenu( ContextMenu menu )
+	{
+		OnScreenKeyboard.AddOption( menu, LineEdit );
+	}
+
 	protected override void DoLayout()
 	{
 		base.DoLayout();

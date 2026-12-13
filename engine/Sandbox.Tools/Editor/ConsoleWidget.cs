@@ -2,7 +2,6 @@
 using Microsoft.CodeAnalysis;
 using Sandbox.ActionGraphs;
 using System;
-using System.Runtime.InteropServices;
 using System.Text;
 
 namespace Editor;
@@ -126,7 +125,7 @@ internal class ConsoleWidget : Widget
 		Size = new( 500, 500 );
 		MinimumSize = new( 100, 100 );
 
-		Input = new ConsoleLineEdit( this );
+		Input = new LineEdit( this );
 		Input.MaxHistoryItems = 20;
 		Input.HistoryCookie = "ConsoleInput";
 
@@ -229,49 +228,6 @@ internal class ConsoleWidget : Widget
 		EditorWindow.StatusBar.AddWidgetRight( Error.Button, 0 );
 
 		PopulateDiagnostics();
-	}
-
-	sealed class ConsoleLineEdit( Widget parent ) : LineEdit( parent )
-	{
-		protected override void OnContextMenu( ContextMenuEvent e )
-		{
-			if ( !OperatingSystem.IsLinux() )
-				return;
-
-			Menu menu = null;
-			try
-			{
-				var nativeMenu = CreateStandardContextMenu( _lineedit );
-				if ( nativeMenu == IntPtr.Zero )
-					return;
-
-				menu = new Menu( (Native.QWidget)nativeMenu ) { DeleteOnClose = true };
-				menu.AddSeparator();
-				menu.AddOption( "Show On-Screen Keyboard", "keyboard", () => _ = ConsoleKeyboard.ShowAsync( this ) );
-
-				var screenPosition = e.ScreenPosition;
-				var position = new QtPoint( (int)screenPosition.x, (int)screenPosition.y );
-				PopupMenu( nativeMenu, in position, IntPtr.Zero );
-				e.Accepted = true;
-			}
-			catch ( Exception exception ) when ( exception is DllNotFoundException or EntryPointNotFoundException )
-			{
-				menu?.Destroy();
-			}
-		}
-
-		[StructLayout( LayoutKind.Sequential )]
-		readonly struct QtPoint( int x, int y )
-		{
-			public readonly int X = x;
-			public readonly int Y = y;
-		}
-
-		[DllImport( "libQt5Widgets.so.5", EntryPoint = "_ZN9QLineEdit25createStandardContextMenuEv" )]
-		static extern IntPtr CreateStandardContextMenu( IntPtr lineEdit );
-
-		[DllImport( "libQt5Widgets.so.5", EntryPoint = "_ZN5QMenu5popupERK6QPointP7QAction" )]
-		static extern void PopupMenu( IntPtr menu, in QtPoint position, IntPtr action );
 	}
 
 	public override void OnDestroyed()

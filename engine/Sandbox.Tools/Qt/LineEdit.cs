@@ -270,6 +270,10 @@ namespace Editor
 
 		public AutoComplete AutoComplete { get; set; }
 
+		protected override void OnContextMenu( ContextMenuEvent e )
+		{
+			OnScreenKeyboard.ShowContextMenu( this, e );
+		}
 
 		protected override void OnBlur( FocusChangeReason reason )
 		{

@@ -223,6 +223,11 @@ namespace Editor
 			set => _pte.setReadOnly( value );
 		}
 
+		protected override void OnContextMenu( ContextMenuEvent e )
+		{
+			OnScreenKeyboard.ShowContextMenu( this, e );
+		}
+
 		public void SetTextCursor( TextCursor cursor )
 		{
 			_pte.setTextCursor( cursor );

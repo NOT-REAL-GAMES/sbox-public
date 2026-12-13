@@ -54,6 +54,11 @@ public class TextAreaControlWidget : ControlWidget
 		TextEdit.Size = Size;
 	}
 
+	public override void OnLabelContextMenu( ContextMenu menu )
+	{
+		OnScreenKeyboard.AddOption( menu, TextEdit );
+	}
+
 	/// <summary>
 	/// Change text to pink if we're editing multiple values, and they differ
 	/// </summary>

@@ -198,6 +198,16 @@ namespace Editor
 
 		public AutoComplete AutoComplete { get; set; }
 
+		protected override void OnContextMenu( ContextMenuEvent e )
+		{
+			if ( !OnScreenKeyboard.CanUse( this ) ) return;
+
+			// Qt sends the inline editor's context menu event to the combo box.
+			var input = _combobox.lineEdit();
+			if ( input.IsValid && !input.isReadOnly() )
+				OnScreenKeyboard.ShowContextMenu( this, e, input );
+		}
+
 		protected override void OnBlur( FocusChangeReason reason )
 		{
 			AutoComplete?.OnParentBlur();
