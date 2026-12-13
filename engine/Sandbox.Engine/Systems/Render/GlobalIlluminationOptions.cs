@@ -37,6 +37,13 @@ internal static class GlobalIlluminationOptions
 	public static int Quality { get; set; } = 1;
 
 	/// <summary>
+	/// Whether rays the screen can't answer are traced against the scene's static geometry
+	/// (<see cref="Sandbox.GlobalIlluminationSceneSystem"/>).
+	/// </summary>
+	[ConVar( "r.gi.offscreen", Help = "Trace global illumination rays that leave the screen against the scene's static geometry, lit by the sun and the ambient light. Experimental." )]
+	public static bool OffScreen { get; set; } = false;
+
+	/// <summary>
 	/// What to show in place of the light.
 	/// </summary>
 	[ConVar( "r.gi.debug", Min = 0, Max = 3, Help = "Show global illumination state as indirect light (0: off, 1: how much was resolved, 2: probes, 3: levels of detail)." )]

@@ -53,6 +53,9 @@ Mode( Default );
 
 DynamicCombo( D_PASS, 0..13, Sys( ALL ) );
 
+// Whether the view has the scene's static geometry to trace the rays the screen can't answer against (PASS_TRACE)
+DynamicCombo( D_BVH, 0..1, Sys( ALL ) );
+
 // Each pixel's triangle's normal where the frame has them (IdsNormalsLayer), w 1 where the pixel has one
 Texture2D<float4> g_tIdsNormals < Attribute( "BorealisIdsNormals" ); SrgbRead( false ); >;
 int g_nIdsNormals < Attribute( "BorealisIdsNormalsOn" ); Default( 0 ); >;
@@ -60,6 +63,13 @@ int g_nIdsNormals < Attribute( "BorealisIdsNormalsOn" ); Default( 0 ); >;
 #if D_PASS == PASS_TRACE
 	// The last frame as lit, sky included, the size of the view's target
 	Texture2D<float4> g_tRcHistory < Attribute( "SplitRcHistory" ); SrgbRead( false ); >;
+
+	#if D_BVH
+		#include "sbox/classes/bvh.slangh"
+
+		// A colour for each of the tree's triangles: eight bits each of red, green and blue (GlobalIlluminationSceneSystem)
+		StructuredBuffer<uint> g_RcTriangleColours < Attribute( "SplitRcTriangleColours" ); >;
+	#endif
 #endif
 
 #if D_PASS == PASS_IRRADIANCE
@@ -587,6 +597,44 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 		return true;
 	}
 
+	#if D_BVH
+		// Carry on through the scene's static geometry where the screen stopped knowing (the paper's rays are all traced
+		// against the scene). What the ray hits is lit by the sun, if nothing static is in the sun's way, and the ambient
+		// light: one bounce, of those two lights only. A ray that hits nothing has left the scene: every cascade but the
+		// last learns it is clear, and the last learns nothing, which leaves the sky to the surface's own ambient light.
+		void RcSceneTrace( float3 vOriginWs, float3 vDirectionWs, inout RcTrace trace, inout float3 vRadiance )
+		{
+			// From a little before where the screen lost it, so a surface the screen stopped at isn't started behind
+			float flStart = max( trace.Distance - max( 1.0, trace.Distance * 0.02 ), 0.0 );
+			float flReach = g_Rc.Sun.w;
+			if ( flStart >= flReach )
+				return;
+
+			Bvh::Hit hit;
+			if ( !Bvh::Trace( vOriginWs + vDirectionWs * flStart, vDirectionWs, flReach - flStart, hit ) )
+			{
+				trace.Distance = 1e29;
+				return;
+			}
+
+			float3 vHitNormal = dot( hit.Normal, vDirectionWs ) > 0 ? -hit.Normal : hit.Normal;
+			float3 vHitWs = vOriginWs + vDirectionWs * ( flStart + hit.Distance ) + vHitNormal * RC_RAY_BIAS;
+
+			float3 vLight = g_Rc.Ambient.rgb;
+			float flSun = dot( vHitNormal, g_Rc.Sun.xyz );
+			if ( flSun > 0 && any( g_Rc.SunColor.rgb > 0 ) && !Bvh::Occluded( vHitWs, g_Rc.Sun.xyz, flReach ) )
+				vLight += g_Rc.SunColor.rgb * flSun;
+
+			uint nColour = g_RcTriangleColours[hit.Id];
+			float3 vAlbedo = float3( nColour & 255u, ( nColour >> 8 ) & 255u, ( nColour >> 16 ) & 255u ) * ( 1.0 / 255.0 );
+			float3 vColor = max( vAlbedo * vLight, 0.0 );
+
+			trace.Kind = RC_TRACE_HIT;
+			trace.Distance = flStart + hit.Distance;
+			vRadiance = vColor * min( 1.0, RC_RADIANCE_MAX / max( max( vColor.r, max( vColor.g, vColor.b ) ), 1e-6 ) );
+		}
+	#endif
+
 	[numthreads( 8, 8, 1 )]
 	[shader( "compute" )] void MainCs( uint3 vThreadId : SV_DispatchThreadID )
 	{
@@ -614,10 +662,16 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 			vUv = RcEncodeDir( vDirectionWs );
 		}
 
-		RcTrace trace = RcScreenTrace( vPositionWs + vNormalWs * RC_RAY_BIAS, vDirectionWs );
+		float3 vOriginWs = vPositionWs + vNormalWs * RC_RAY_BIAS;
+		RcTrace trace = RcScreenTrace( vOriginWs, vDirectionWs );
 		float3 vRadiance = 0;
 		if ( trace.Kind != RC_TRACE_UNKNOWN && !RcRadiance( trace, vDirectionWs, vRadiance ) )
 			trace.Kind = RC_TRACE_UNKNOWN;
+
+		#if D_BVH
+			if ( trace.Kind == RC_TRACE_UNKNOWN )
+				RcSceneTrace( vOriginWs, vDirectionWs, trace, vRadiance );
+		#endif
 
 		// Nearer than cascade 0 starts: cascade -1's to find, at every pixel (section 7.1)
 		if ( trace.Distance < RcIntervalStart( nLod ) )

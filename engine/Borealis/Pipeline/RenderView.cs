@@ -172,6 +172,13 @@ public sealed class RenderView
 	public bool Capture { get; set; }
 
 	/// <summary>
+	/// Whether the view's attributes (<see cref="CameraAttributes"/>) hold the scene's static geometry for global illumination
+	/// rays that leave the screen (<see cref="GlobalIlluminationSettings.OffScreen"/>): a <c>Sandbox.Rendering.Bvh</c>'s
+	/// <c>BvhNodes</c> and <c>BvhTriangles</c>, and <c>SplitRcTriangleColours</c>, a packed colour for each of its triangles.
+	/// </summary>
+	public bool GlobalIlluminationScene { get; set; }
+
+	/// <summary>
 	/// Fit this view's sun cascades to a later view, such as the main camera following a texture camera, so both can share them.
 	/// Null fits the cascades to this view.
 	/// </summary>

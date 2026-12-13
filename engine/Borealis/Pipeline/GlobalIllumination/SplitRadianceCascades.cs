@@ -25,6 +25,9 @@ internal sealed class SplitRadianceCascades : IDisposable
 	const int HistoryRays = 64;
 	const int DepositLimit = 256;
 
+	// How far a ray is traced through the scene's static geometry before it's taken to have left it
+	const float SceneReach = 32768.0f;
+
 	// Cascade 0's ray length over its probe spacing (t0, section 7), and where the next level of detail starts as a fraction
 	// of the distance this one ends at (section 4.1)
 	const float RayLength = 1.6f;
@@ -51,6 +54,7 @@ internal sealed class SplitRadianceCascades : IDisposable
 	static GpuMaterial Compute => RenderHost.Current.Device.PassMaterial( GpuPassMaterial.SplitRc );
 
 	static readonly StringToken PassCombo = new( "D_PASS" );
+	static readonly StringToken SceneCombo = new( "D_BVH" );
 	static readonly StringToken ConstantsName = new( "SplitRcConstants" );
 	static readonly StringToken HashName = new( "SplitRcHash" );
 	static readonly StringToken ProbesName = new( "SplitRcProbes" );
@@ -71,6 +75,9 @@ internal sealed class SplitRadianceCascades : IDisposable
 		public Vector4 Grid;
 		public Vector4 Camera;
 		public Vector4 Jitter;
+		public Vector4 Sun;
+		public Vector4 SunColor;
+		public Vector4 Ambient;
 		public int Frame, MaxAge, RayStep, Cascade;
 		public int Width, Height, RaysX, RaysY;
 		public int HistoryRays, DepositLimit, Debug, HasHistory;
@@ -229,11 +236,20 @@ internal sealed class SplitRadianceCascades : IDisposable
 		// Each frame a different pixel of every block, and the whole sequence of directions somewhere else on the square
 		// (algorithm 3's jitter)
 		var block = (int)((frameIndex * 7u) % (uint)(step * step));
+
+		// What a ray traced through the scene's geometry finds its hit lit by: the world's sun and ambient light
+		var world = frame.World.Lighting;
+		var ambient = view.AmbientLight ?? world.AmbientColor;
+		var traceScene = settings.OffScreen && view.GlobalIlluminationScene;
+
 		constants = new Constants
 		{
 			Grid = new Vector4( spacing, lodDistance, RayLength, LodOverlap ),
 			Camera = new Vector4( view.Position, settings.NearField ? 1.0f : 0.0f ),
 			Jitter = new Vector4( Scramble( frameIndex ), Scramble( frameIndex ^ 0x9e3779b9u ), 0, 0 ),
+			Sun = new Vector4( -world.SunDirection.Normal, SceneReach ),
+			SunColor = new Vector4( world.SunColor.r, world.SunColor.g, world.SunColor.b, 0 ),
+			Ambient = new Vector4( ambient.r, ambient.g, ambient.b, 0 ),
 			Frame = (int)frameIndex,
 			MaxAge = MaxAge,
 			RayStep = step,
@@ -295,8 +311,11 @@ internal sealed class SplitRadianceCascades : IDisposable
 		for ( int cascade = top; cascade >= 1; cascade-- ) ok &= Linear( rc, material, parameters, Pass.OffsetsDown, cascade, pools[cascade] );
 		rc.EndGpuScope( scope );
 
+		// The rays, through the scene's own geometry where the view has it and the screen can't say
 		scope = rc.BeginGpuScope( "Split RC Trace" );
+		parameters.SetCombo( SceneCombo, traceScene ? 1 : 0 );
 		ok &= Grid( rc, material, parameters, Pass.Trace, raysX, raysY );
+		parameters.SetCombo( SceneCombo, 0 );
 		rc.EndGpuScope( scope );
 
 		scope = rc.BeginGpuScope( "Split RC Merge" );

@@ -732,7 +732,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 	/// <summary>
 	/// A material's colour, the average of its first texture times its tints, and the light its self illumination gives off.
 	/// </summary>
-	static (Vector3 Albedo, Vector3 Emission) MaterialColours( Material material )
+	internal static (Vector3 Albedo, Vector3 Emission) MaterialColours( Material material )
 	{
 		var colour = new Vector3( 0x80 / 255.0f );
 		var emission = Vector3.Zero;

@@ -38,6 +38,12 @@ public readonly struct GlobalIlluminationSettings
 	public int Quality { get; init; } = 1;
 
 	/// <summary>
+	/// Trace rays the screen can't answer against the scene's static geometry, in views that have it
+	/// (<see cref="RenderView.GlobalIlluminationScene"/>), lit by the sun and the ambient light.
+	/// </summary>
+	public bool OffScreen { get; init; }
+
+	/// <summary>
 	/// What to show in place of the light.
 	/// </summary>
 	public GlobalIlluminationDebug Debug { get; init; }

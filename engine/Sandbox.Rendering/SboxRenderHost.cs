@@ -34,6 +34,7 @@ internal sealed class SboxRenderHost : RenderHost
 		ProbeSpacing = GlobalIlluminationOptions.ProbeSpacing,
 		NearField = GlobalIlluminationOptions.NearField,
 		Quality = GlobalIlluminationOptions.Quality,
+		OffScreen = GlobalIlluminationOptions.OffScreen,
 		Debug = (GlobalIlluminationDebug)Math.Clamp( GlobalIlluminationOptions.Debug, 0, 3 ),
 	};
 

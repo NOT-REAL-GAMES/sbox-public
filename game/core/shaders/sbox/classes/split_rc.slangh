@@ -59,6 +59,12 @@ struct SplitRcConstants_t
 	float4 Camera;
 	// xy: this frame's offset of the R2 sequence
 	float4 Jitter;
+	// For rays traced through the scene's static geometry (D_BVH). xyz: the direction to the sun, w: how far such a ray
+	// goes before it's taken to have left the scene
+	float4 Sun;
+	// rgb: the sun's light, and the ambient light, on what such a ray hits
+	float4 SunColor;
+	float4 Ambient;
 	// x: the frame, y: frames a probe outlives its last use, z: pixels between rays, w: the cascade this dispatch works on
 	int4 Frame;
 	// xy: the viewport in pixels, zw: the rays' grid

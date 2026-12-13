@@ -135,6 +135,12 @@ Rays march the depth chain and take radiance from the last lit frame (`GlobalIll
 the sky), so only light that is on screen bounces. What a pixel's cascades could not resolve is in the result's alpha,
 and that much of the surface's existing ambient light (probes, lightmaps, DDGI, ambient colour) is kept.
 
+With `GlobalIlluminationSettings.OffScreen` (`r.gi.offscreen`, off by default) and a view that has the scene's static
+geometry (`RenderView.GlobalIlluminationScene`), a ray the screen can't answer carries on through it instead
+(`D_BVH`, `sbox/classes/bvh.slangh`). The engine's `GlobalIlluminationSceneSystem` builds that tree from mesh components
+and baked model renderers and binds it through the scene's render attributes. A hit there is lit by the sun, shadowed
+by the same tree, and the ambient colour only: no local lights, no moving objects.
+
 ## Extending
 
 **Object type:** derive `RenderObject` in `World/Objects/` (override `SizeCulled` to skip the size tree), add a

@@ -666,6 +666,10 @@ internal sealed partial class SceneBridge : ISceneRenderer
 		// component and the scene's render attributes set (Rust Legacy lights its models by its time of day there)
 		state.View.CameraAttributes = MirrorContent.CameraParameters( camera.Attributes, ref state.GpuCameraParameters, ref state.GpuCameraVersion );
 
+		// Among them, where the scene has built it, its static geometry for global illumination's off-screen rays
+		// (GlobalIlluminationSceneSystem). A mirrored flag arrives as a number, so the view says whether it's there
+		state.View.GlobalIlluminationScene = camera.Attributes.GetBool( "SplitRcScene" );
+
 		// The same attributes as the engine holds them, which custom objects drawn in the view read (BorealisVulkanCustomDraw)
 		state.View.HostView = camera.Attributes;
 		state.View.HostViewHash = setup.ViewHash;
