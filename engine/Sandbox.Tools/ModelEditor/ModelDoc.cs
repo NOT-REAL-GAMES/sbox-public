@@ -12,6 +12,13 @@ public static partial class ModelDoc
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace( filename );
 		ThreadSafe.AssertIsMainThread();
+		if ( !EditorUtility.HasNativeModelDoc )
+		{
+			return EditorUtility.ReadSourceScene( filename ) is { } scene
+				? [.. scene.MorphChannels]
+				: throw new InvalidOperationException( $"Cannot read morph channels from '{filename}'. See the console for details." );
+		}
+
 		if ( !EditorUtility.EnsureModelDocService() )
 			throw new InvalidOperationException( "Cannot read morph channels: ModelDoc could not be initialized." );
 
@@ -55,6 +62,13 @@ public static partial class ModelDoc
 	{
 		ArgumentException.ThrowIfNullOrWhiteSpace( filename );
 		ThreadSafe.AssertIsMainThread();
+		if ( !EditorUtility.HasNativeModelDoc )
+		{
+			var takes = EditorUtility.ReadSourceScene( filename )?.Takes ?? [];
+			frameCount = take >= 0 && take < takes.Count ? takes[take].FrameCount : 0;
+			return takes.Select( x => x.Name ).ToList();
+		}
+
 		if ( !EditorUtility.EnsureModelDocService() )
 			throw new InvalidOperationException( "Cannot read animation takes: ModelDoc could not be initialized." );
 

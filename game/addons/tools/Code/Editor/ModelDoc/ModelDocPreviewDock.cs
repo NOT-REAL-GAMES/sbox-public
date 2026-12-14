@@ -31,6 +31,7 @@ internal sealed partial class ModelDocPreview : Panel
 	private bool _leftDown;
 	private bool _rightDown;
 	private bool _orbiting;
+	private bool _freeLook; // right-drag turns the camera in place; Alt+left-drag orbits the model
 	private bool _zooming;
 	private bool _panning;
 	private bool _rotatingModel;
@@ -72,7 +73,7 @@ internal sealed partial class ModelDocPreview : Panel
 			_camera = cameraObject.AddComponent<CameraComponent>();
 			_camera.ZNear = 0.1f;
 			_camera.ZFar = 4000;
-			_camera.FieldOfView = 35;
+			_camera.FieldOfView = 70;
 			_camera.BackgroundColor = Color.Black;
 			_camera.WorldRotation = new Angles( 8, 180, 0 );
 
@@ -215,7 +216,7 @@ internal sealed partial class ModelDocPreview : Panel
 		_origin = bounds.Center;
 
 		var radius = MathF.Max( bounds.Size.Length * 0.5f, 1.0f );
-		var fov = MathX.DegreeToRadian( _camera.IsValid() ? _camera.FieldOfView : 35.0f );
+		var fov = MathX.DegreeToRadian( _camera.IsValid() ? _camera.FieldOfView : 70.0f );
 		_distance = Math.Max( 8, radius / MathF.Tan( fov * 0.5f ) * 1.1f );
 		_fitFrames = 8;
 	}
@@ -383,7 +384,7 @@ internal sealed partial class ModelDocPreview : Panel
 	{
 		EditorUtility.CancelGizmoPointerInput( _gizmo );
 		_leftDown = _rightDown = false;
-		_orbiting = _zooming = _panning = _rotatingModel = false;
+		_orbiting = _freeLook = _zooming = _panning = _rotatingModel = false;
 		_mouseDelta = 0;
 		_modifiers = default;
 		_heldKeys.Clear();
@@ -415,6 +416,7 @@ internal sealed partial class ModelDocPreview : Panel
 				QueueGizmoPointerEvent( e, true );
 		}
 
+		_freeLook |= right && !alt && !ctrl;
 		_orbiting |= (right && !alt && !ctrl) || (left && alt);
 		_zooming |= right && alt;
 		_rotatingModel |= right && ctrl;
@@ -447,6 +449,7 @@ internal sealed partial class ModelDocPreview : Panel
 			var click = _dragDistance < 3 && !_rotatingModel;
 
 			_orbiting = false;
+			_freeLook = false;
 			_zooming = false;
 			_rotatingModel = false;
 
@@ -554,8 +557,13 @@ internal sealed partial class ModelDocPreview : Panel
 		}
 		else if ( _orbiting )
 		{
+			var eye = _origin + new Angles( _angles.y, -_angles.x, 0 ).ToRotation().Backward * _distance;
 			_angles.x = (_angles.x + delta.x * 0.2f).NormalizeDegrees();
 			_angles.y = (_angles.y + delta.y * 0.2f).Clamp( -89, 89 );
+
+			// Free look keeps the eye where it is and swings the pivot in front of it
+			if ( _freeLook )
+				_origin = eye + new Angles( _angles.y, -_angles.x, 0 ).ToRotation().Forward * _distance;
 		}
 		else if ( _zooming )
 		{

@@ -94,7 +94,7 @@ public class CreateModelFromMeshDialog : Widget
 		public string GlobalMaterial { get; set; }
 	}
 
-	internal static void ApplyMaterialOverride( ImportOptions options, CModelDoc document )
+	internal static void ApplyMaterialOverride( ImportOptions options, ModelDocBuilder document )
 	{
 		// generated materials write their own non-global material group
 		if ( options.GenerateMaterials )
@@ -148,32 +148,25 @@ public class CreateModelFromMeshDialog : Widget
 	/// Generate a material for each of the model's material slots that has matching textures, and
 	/// remap the slot to it. Slots with no match are left empty, user should fix them themselves
 	/// </summary>
-	internal static void ApplyGeneratedMaterials( MaterialGenerationPlan plan, CModelDoc document, string outputPath )
+	internal static void ApplyGeneratedMaterials( MaterialGenerationPlan plan, ModelDocBuilder document, string outputPath )
 	{
 		if ( plan is null )
 			return;
 
-		var slots = document.GetInputMaterials()
-			?.Split( '\n', StringSplitOptions.RemoveEmptyEntries | StringSplitOptions.TrimEntries );
-
-		if ( slots is null || slots.Length == 0 )
+		var slots = document.GetInputMaterials();
+		if ( slots.Count == 0 )
 			return;
 
-		// attach the group upfront so the model always has one to autofill into
-		var materialGroup = document.FindOrCreateDefaultMaterialGroup();
-		if ( !materialGroup.IsValid )
+		// attach the group upfront so the model always has one to autofill into; explicit remaps and a global
+		// override are mutually exclusive, so this also turns the override off
+		var addRemap = document.BeginMaterialRemaps();
+		if ( addRemap is null )
 			return;
-
-		// explicit remaps and a global override are mutually exclusive
-		materialGroup.SetHasGlobalDefault( false );
 
 		var sets = plan.SetsFor( Path.GetDirectoryName( outputPath ) );
 
 		foreach ( var slot in slots )
 		{
-			if ( materialGroup.FindReplacementIndex( slot ) != -1 )
-				continue;
-
 			var set = MaterialGenerator.FindSetForSlot( sets, slot );
 			if ( set is null )
 				continue;
@@ -182,7 +175,7 @@ public class CreateModelFromMeshDialog : Widget
 			if ( materialPath is null )
 				continue;
 
-			materialGroup.AddRemap( slot, materialPath );
+			addRemap( slot, materialPath );
 		}
 	}
 
@@ -433,12 +426,9 @@ public class CreateModelFromMeshDialog : Widget
 
 	void CreateModel( Asset mesh, string outputPath, MaterialGenerationPlan plan )
 	{
-		if ( !EditorUtility.EnsureModelDocService() )
-			return;
+		using var document = ModelDocBuilder.Create();
 
-		var document = CModelDoc.Create();
-
-		g_pModelDocUtils.InitFromMesh( document, mesh.Path );
+		document.InitFromMesh( mesh.Path );
 
 		ApplyMaterialOverride( _options, document );
 		ApplyGeneratedMaterials( plan, document, outputPath );
@@ -458,8 +448,7 @@ public class CreateModelFromMeshDialog : Widget
 				break;
 		}
 
-		document.SaveToFile( outputPath );
-		document.DeleteThis();
+		document.Save( outputPath );
 
 		var asset = AssetSystem.RegisterFile( outputPath );
 		asset?.Compile( true );

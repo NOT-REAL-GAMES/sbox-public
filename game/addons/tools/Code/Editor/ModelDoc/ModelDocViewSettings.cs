@@ -59,7 +59,7 @@ internal sealed partial class ModelDocPreview
 			() => View.LockCameraToSelection, value => View.LockCameraToSelection = value );
 
 		camera.AddSeparator();
-		AddMenuSlider( camera, "Field Of View", 10, 120, 0.5f, _camera.IsValid() ? _camera.FieldOfView : 35, value =>
+		AddMenuSlider( camera, "Field Of View", 10, 120, 0.5f, _camera.IsValid() ? _camera.FieldOfView : 70, value =>
 		{
 			if ( _camera.IsValid() )
 				_camera.FieldOfView = value;

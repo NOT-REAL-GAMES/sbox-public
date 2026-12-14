@@ -15,15 +15,12 @@ public static partial class EditorUtility
 		if ( System.IO.File.Exists( modelFilename ) )
 			return null;
 
-		// In the future we could just init all tools upfront
-		if ( !EnsureModelDocService() )
-			return null;
-
-		var document = CModelDoc.Create();
-		g_pModelDocUtils.InitFromMesh( document, meshFile.Path );
-		document.AddDefaultMaterialGroup( null ); // restore prior default (InitFromMesh no longer adds this itself)
-		document.SaveToFile( modelFilename );
-		document.DeleteThis();
+		using ( var document = ModelDocBuilder.Create() )
+		{
+			document.InitFromMesh( meshFile.Path );
+			document.AddDefaultMaterialGroup( null ); // restore prior default (InitFromMesh no longer adds this itself)
+			document.Save( modelFilename );
+		}
 
 		var asset = AssetSystem.RegisterFile( modelFilename );
 		if ( asset is null )

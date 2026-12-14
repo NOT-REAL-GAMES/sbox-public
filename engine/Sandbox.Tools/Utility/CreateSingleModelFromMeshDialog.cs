@@ -235,10 +235,7 @@ public class CreateSingleModelFromMeshDialog : Widget
 		if ( string.IsNullOrWhiteSpace( outputPath ) )
 			return;
 
-		if ( !EditorUtility.EnsureModelDocService() )
-			return;
-
-		var document = CModelDoc.Create();
+		using var document = ModelDocBuilder.Create();
 
 		bool hasExplicitCollision = false;
 
@@ -292,8 +289,7 @@ public class CreateSingleModelFromMeshDialog : Widget
 			}
 		}
 
-		document.SaveToFile( outputPath );
-		document.DeleteThis();
+		document.Save( outputPath );
 
 		var asset = AssetSystem.RegisterFile( outputPath );
 		asset?.Compile( true );
