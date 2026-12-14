@@ -12,15 +12,13 @@ partial class StandaloneExporter
 		"Qt5Core.dll",
 		"Qt5Gui.dll",
 		"Qt5Widgets.dll",
-		"rendersystemdx11.dll",
 		"steamdatagram_gamecoordinator.dll",
 		"toolframework2.dll",
 		"qtadvanceddocking.dll",
 		"toolscenenodes.dll",
 		"steamclient64.dll",
 		"propertyeditor.dll",
-		"OpenImageDenoise.dll",
-		"bakedlodbuilder.dll"
+		"OpenImageDenoise.dll"
 	];
 
 	private static IEnumerable<string> GetDllFiles( string engineDir )
