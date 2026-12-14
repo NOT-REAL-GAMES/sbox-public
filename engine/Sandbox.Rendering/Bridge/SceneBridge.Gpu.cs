@@ -435,7 +435,7 @@ internal sealed partial class SceneBridge
 		// Objects' own motion resolved from the ids only for a frame whose effects are made of motion (Motion::Get): a temporal
 		// upscaler's motion vectors, motion blur. Screen-space reflections (on for every camera) read it too, for the last frame's
 		// colour at a hit, and get it when one of those asks; without, camera motion, as before
-		state.View.ObjectMotion = upscaling && upscaler.IsTemporal || camera.ReadsMotionVectors;
+		state.View.ObjectMotion = upscaling && upscaler.UsesMotion || camera.ReadsMotionVectors;
 
 		// Graphics.Render in its stages (a highlight's outline) draws the camera's mirrored objects again
 		gpuView.RenderSceneObject = state.Drawer.RenderOnGpu;

@@ -1,6 +1,6 @@
 // kru_spatial_cs: a standalone module, the whole shader for Borealis.Vulkan (docs/reference/borealis-standalone-modules.md).
 // HEADER: DevShader = true;
-// HEADER: Description = "KRU spatial upscale passes";
+// HEADER: Description = "KRU spatial and temporal upscale passes";
 //
 // KRU 27's live spatial upscaler (app/scale.hlsl in the KRU source), as compute passes over the scene's HDR colour.
 // KRU works on the square root of SDR light. The scene's linear HDR colour is exposed and brought into [0, 1) by a
@@ -14,6 +14,15 @@
 //   CORRECT   B+error -> A         diffusion of B with the error added back
 //   RESIDUAL  A       -> error
 //   LIFT      A+error -> output    the error added back once more, back to linear HDR
+//
+// With history (KRU 27's fixed-grid temporal path, native/ops.cu and fixed_ops.cu, without its feature-bank fit), LIFT
+// becomes RESOLVE, and three passes run first:
+//   WARP       last output -> warp      the last frame's output where this frame's pixels were, and whether depth agrees
+//   ERRORS     warp -> res              each source pixel against the warped output's average over its area: the residual
+//                                       that brings the history into line with this frame, and how far apart they were
+//   CONFIDENCE res -> trust             how far the history can be trusted, and whether it is close enough to go unclamped
+//   RESOLVE    A+error, warp+res -> output and the next frame's history
+// The light that the temporal passes compare is the tonemapped linear light (KruCompress), KRU's SDR range.
 
 #include "sbox/pass.slangh"
 
@@ -21,7 +30,7 @@ Mode( Default );
 
 #include "sbox/system.slangh"
 
-	DynamicCombo( D_KRU_PASS, 0..5, Sys( ALL ) );
+	DynamicCombo( D_KRU_PASS, 0..9, Sys( ALL ) );
 
 #define KRU_PLANE 0
 #define KRU_DIFFUSE 1
@@ -29,10 +38,16 @@ Mode( Default );
 #define KRU_CORRECT 3
 #define KRU_LIFT 4
 #define KRU_LEVEL 5
+#define KRU_WARP 6
+#define KRU_ERRORS 7
+#define KRU_CONFIDENCE 8
+#define KRU_RESOLVE 9
 
 float2 g_vKruInputSize	< Attribute( "KruInputSize" ); >;
 float2 g_vKruOutputSize	< Attribute( "KruOutputSize" ); >;
 float g_flKruExposure	< Attribute( "KruExposure" ); Default( 1.0f ); >;
+// r_kru_debug: RESOLVE shows how much history each pixel took (red), how exact it was (green) and where depth agreed (blue)
+int g_nKruDebug			< Attribute( "KruDebug" ); Default( 0 ); >;
 
 // The scene's colour at the render size, linear HDR
 Texture2D<float4>	g_tKruSource	< Attribute( "KruSource" ); SrgbRead( false ); >;
@@ -43,6 +58,18 @@ Texture2D<float4>	g_tKruImage		< Attribute( "KruImage" ); SrgbRead( false ); >;
 // The error at the render size, in KRU's levels
 Texture2D<float4>	g_tKruError		< Attribute( "KruError" ); SrgbRead( false ); >;
 RWTexture2D<float4>	g_tKruOutput	< Attribute( "KruOutput" ); >;
+
+// Temporal inputs. Motion is to the last frame, in source pixels, with view depth in z (kru_motion); the last frame's
+// is the same of the frame before. History is the last frame's output, linear HDR at the display size.
+Texture2D<float4>	g_tKruMotion	< Attribute( "KruMotion" ); SrgbRead( false ); >;
+Texture2D<float4>	g_tKruOldMotion	< Attribute( "KruOldMotion" ); SrgbRead( false ); >;
+Texture2D<float4>	g_tKruHistory	< Attribute( "KruHistory" ); SrgbRead( false ); >;
+// The warped history (compressed light, live in alpha), the residual (rgb) and error (alpha), and trust and exactness
+Texture2D<float4>	g_tKruWarp		< Attribute( "KruWarp" ); SrgbRead( false ); >;
+Texture2D<float4>	g_tKruRes		< Attribute( "KruRes" ); SrgbRead( false ); >;
+Texture2D<float4>	g_tKruTrust		< Attribute( "KruTrust" ); SrgbRead( false ); >;
+// RESOLVE's second output: this frame's output kept for the next one
+RWTexture2D<float4>	g_tKruNextHistory	< Attribute( "KruNextHistory" ); >;
 
 SamplerState g_sKruLinearClamp < Filter( BILINEAR ); AddressU( CLAMP ); AddressV( CLAMP ); >;
 
@@ -163,6 +190,98 @@ float3 KruResidual( int2 p )
 	return KruLevel( p ) - sqrt( max( 0, sum / ( ratio.x * ratio.y ) ) );
 }
 
+// The source pixel under a display pixel
+int2 KruCell( int2 p )
+{
+	return min( int2( ( float2( p ) + 0.5 ) * g_vKruInputSize / g_vKruOutputSize ), int2( g_vKruInputSize ) - 1 );
+}
+
+float KruBlend( float a, float b, float t ) { return a + ( b - a ) * t; }
+
+// The last output where display pixel p was, bilinear, in compressed light; alpha is whether depth agrees there
+float4 KruWarp( int2 p )
+{
+	float2 scale = g_vKruOutputSize / g_vKruInputSize;
+	int2 k = KruCell( p );
+	float4 m = g_tKruMotion.Load( int3( k, 0 ) );
+	float2 at = float2( p ) + m.xy * scale;
+	float2 clamped = clamp( at, 0, g_vKruOutputSize - 1 );
+	int2 past = min( int2( ( clamped + 0.5 ) / scale ), int2( g_vKruInputSize ) - 1 );
+	float oldZ = g_tKruOldMotion.Load( int3( past, 0 ) ).z;
+	bool live = all( at >= -0.5 ) && all( at < g_vKruOutputSize - 0.5 ) && abs( m.z - oldZ ) <= 0.05 * m.z;
+
+	int2 p0 = int2( clamped ), p1 = min( p0 + 1, int2( g_vKruOutputSize ) - 1 );
+	float2 f = clamped - p0;
+	float3 a = KruCompress( g_tKruHistory.Load( int3( p0, 0 ) ).rgb ), b = KruCompress( g_tKruHistory.Load( int3( p1.x, p0.y, 0 ) ).rgb );
+	float3 c = KruCompress( g_tKruHistory.Load( int3( p0.x, p1.y, 0 ) ).rgb ), d = KruCompress( g_tKruHistory.Load( int3( p1, 0 ) ).rgb );
+	return float4( lerp( lerp( a, b, f.x ), lerp( c, d, f.x ), f.y ), live ? 1 : 0 );
+}
+
+// A source pixel against the warped history's average over its exact area: the residual that brings the history into line
+// with it, and their greatest difference in KRU's levels
+float4 KruErrors( int2 k )
+{
+	float2 ratio = g_vKruOutputSize / g_vKruInputSize;
+	float2 lo = float2( k ) * ratio, hi = lo + ratio;
+	float3 sum = 0;
+	[loop] for ( int y = int( lo.y ); y < ceil( hi.y ); y++ )
+		[loop] for ( int x = int( lo.x ); x < ceil( hi.x ); x++ )
+		{
+			float2 a = float2( x, y );
+			float2 weight = min( hi, a + 1 ) - max( lo, a );
+			sum += g_tKruWarp.Load( int3( min( int2( x, y ), int2( g_vKruOutputSize ) - 1 ), 0 ) ).rgb * ( weight.x * weight.y );
+		}
+	float3 prediction = max( 0, sum / ( ratio.x * ratio.y ) );
+	float3 level = KruLevel( k ), light = level * level;
+	float3 gap = abs( sqrt( prediction ) - level );
+	return float4( light - prediction, max( gap.r, max( gap.g, gap.b ) ) );
+}
+
+// Trust falls to nothing as the 3x3 error reaches 0.025; the clamp to the spatial result relaxes as it nears nought
+float4 KruConfidence( int2 k )
+{
+	float e = 0;
+	[unroll] for ( int dy = -1; dy <= 1; dy++ )
+		[unroll] for ( int dx = -1; dx <= 1; dx++ )
+			e = max( e, g_tKruRes.Load( int3( clamp( k + int2( dx, dy ), 0, int2( g_vKruInputSize ) - 1 ), 0 ) ).a );
+	e = max( g_tKruRes.Load( int3( k, 0 ) ).a, 0.65 * e );
+	float a = e / 0.025;
+	return float4( saturate( 1 - a * a ), saturate( 1 - e * 250 ), 0, 1 );
+}
+
+// The spatial result at display pixel q, in KRU's levels
+float3 KruLifted( int2 q )
+{
+	q = clamp( q, 0, int2( g_vKruOutputSize ) - 1 );
+	return max( 0, g_tKruImage.Load( int3( q, 0 ) ).rgb + 0.95 * KruErrorAt( q ) );
+}
+
+// The spatial result blended with the history brought into line with this frame, held to the spatial neighbourhood
+// unless the history was exact
+float3 KruResolve( int2 p, out float3 debug )
+{
+	float3 r = KruLifted( p );
+	float3 light = r * r;
+	float4 warp = g_tKruWarp.Load( int3( p, 0 ) );
+	int2 k = KruCell( p );
+	float2 trust = g_tKruTrust.Load( int3( k, 0 ) ).xy;
+	float t = 0.65 * trust.x * warp.a;
+	debug = float3( t / 0.65, trust.y, warp.a );
+	if ( t <= 0 ) return light;
+
+	float3 history = warp.rgb + g_tKruRes.SampleLevel( g_sKruLinearClamp, ( float2( p ) + 0.5 ) / g_vKruOutputSize, 0 ).rgb;
+	float3 lo = r, hi = r;
+	const int2 off[4] = { int2( -1, 0 ), int2( 1, 0 ), int2( 0, -1 ), int2( 0, 1 ) };
+	[unroll] for ( int i = 0; i < 4; i++ )
+	{
+		float3 g = KruLifted( p + off[i] );
+		lo = min( lo, g );
+		hi = max( hi, g );
+	}
+	float3 clipped = lerp( clamp( history, lo * lo, hi * hi ), history, trust.y );
+	return lerp( light, max( 0, clipped ), t );
+}
+
 [numthreads( 8, 8, 1 )]
 [shader( "compute" )] void MainCs( uint2 vDispatchId : SV_DispatchThreadID )
 {
@@ -173,13 +292,29 @@ float3 KruResidual( int2 p )
 #elif D_KRU_PASS == KRU_RESIDUAL
 	if ( any( k >= int2( g_vKruInputSize ) ) ) return;
 	g_tKruOutput[k] = float4( KruResidual( k ), 1 );
+#elif D_KRU_PASS == KRU_ERRORS
+	if ( any( k >= int2( g_vKruInputSize ) ) ) return;
+	g_tKruOutput[k] = KruErrors( k );
+#elif D_KRU_PASS == KRU_CONFIDENCE
+	if ( any( k >= int2( g_vKruInputSize ) ) ) return;
+	g_tKruOutput[k] = KruConfidence( k );
 #else
 	if ( any( k >= int2( g_vKruOutputSize ) ) ) return;
 	#if D_KRU_PASS == KRU_PLANE
 		g_tKruOutput[k] = float4( KruPlane( k ), 1 );
 	#elif D_KRU_PASS == KRU_LIFT
-		float3 v = max( 0, g_tKruImage.Load( int3( k, 0 ) ).rgb + 0.95 * KruErrorAt( k ) );
-		g_tKruOutput[k] = float4( KruExpand( v * v ), 1 );
+		float3 v = KruLifted( k );
+		float4 result = float4( KruExpand( v * v ), 1 );
+		g_tKruOutput[k] = result;
+		g_tKruNextHistory[k] = result;
+	#elif D_KRU_PASS == KRU_WARP
+		g_tKruOutput[k] = KruWarp( k );
+	#elif D_KRU_PASS == KRU_RESOLVE
+		float3 debug;
+		float4 result = float4( KruExpand( KruResolve( k, debug ) ), 1 );
+		// The history keeps the picture while the debug view is shown
+		g_tKruOutput[k] = g_nKruDebug != 0 ? float4( debug / KruExposure(), 1 ) : result;
+		g_tKruNextHistory[k] = result;
 	#else
 		g_tKruOutput[k] = float4( KruDiffuse( k ), 1 );
 	#endif
