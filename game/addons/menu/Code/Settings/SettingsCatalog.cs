@@ -3,6 +3,7 @@ using Sandbox.Engine.Settings;
 using Sandbox.UI;
 using System;
 using System.Collections.Generic;
+using System.Globalization;
 using System.Linq;
 
 namespace MenuProject.Settings;
@@ -500,7 +501,8 @@ public class SettingsCatalog
 				? msaaSampleOptionsWithOff ??= BuildMsaaSampleOptions( true )
 				: msaaSampleOptions ??= BuildMsaaSampleOptions( false ),
 			IsVisible = () => StagedAntiAliasing != AntiAliasChoice.Off,
-			DisabledReason = () => StagedUpscaler != UpscalerMode.Off ? "#menu.settings.every_upscaler_renders_to_a_target_that_can_t" : null,
+			DisabledReason = () => StagedUpscaler != UpscalerMode.Off ? "#menu.settings.every_upscaler_renders_to_a_target_that_can_t"
+				: StagedSupersample > 1.0f ? "#menu.settings.supersampling_replaces_msaa" : null,
 			AppliesRenderSettings = true,
 			Read = () => RenderSettings.GetSupportedAntiAliasQuality( Render.AntiAliasQuality ).ToString(),
 			Write = value =>
@@ -543,10 +545,26 @@ public class SettingsCatalog
 			Min = 40,
 			Max = 100,
 			NumberFormat = "0'%'",
-			IsVisible = () => StagedUpscaler is UpscalerMode.Off or UpscalerMode.FSR1,
+			IsVisible = () => StagedUpscaler is UpscalerMode.Off or UpscalerMode.FSR1 or UpscalerMode.KRU,
 			AppliesRenderSettings = true,
 			Read = () => (int)MathF.Round( Render.RenderScale * 100f ),
 			Write = value => Render.RenderScale = ToFloat( value ) / 100f
+		} );
+
+		Items.Add( new SettingItem
+		{
+			Id = "gfx.supersample",
+			Category = "graphics",
+			Section = "#menu.settings.quality",
+			Title = "#menu.settings.supersampling",
+			Description = "#menu.settings.gfx.supersample.description",
+			Kind = SettingKind.Dropdown,
+			Options = SupersampleOptions,
+			IsVisible = () => StagedUpscaler is UpscalerMode.Off or UpscalerMode.KRU,
+			AppliesRenderSettings = true,
+			Read = ReadSupersample,
+			Write = value => MenuUtility.SetConsoleVariable( "r_supersample", value?.ToString() ?? "1" ),
+			Warning = () => StagedSupersample > 1.0f ? "#menu.settings.supersampling_costs" : null
 		} );
 
 		Items.Add( new SettingItem
@@ -720,6 +738,29 @@ public class SettingsCatalog
 	/// <summary>The selected upscaler, which the rows below it follow.</summary>
 	UpscalerMode StagedUpscaler => Enum.TryParse<UpscalerMode>( Find( "gfx.upscaler" )?.Value?.ToString(), out var mode ) ? mode : UpscalerMode.Off;
 
+	/// <summary>TENT's supersampling, r_supersample: how much larger than the display (or KRU's output) the scene is drawn.</summary>
+	static readonly List<Option> SupersampleOptions =
+	[
+		new( "#menu.settings.off", "1" ),
+		new( "1.5x", "1.5" ),
+		new( "2x", "2" ),
+		new( "2.5x", "2.5" ),
+		new( "3x", "3" )
+	];
+
+	/// <summary>The listed supersample nearest the convar's value.</summary>
+	static string ReadSupersample()
+	{
+		var current = float.TryParse( MenuUtility.GetConsoleVariable( "r_supersample", "1" ), NumberStyles.Float, CultureInfo.InvariantCulture, out var v ) ? v : 1.0f;
+		return SupersampleOptions
+			.Select( x => x.Value.ToString() )
+			.MinBy( x => MathF.Abs( float.Parse( x, CultureInfo.InvariantCulture ) - current ) );
+	}
+
+	/// <summary>The staged supersample; TENT runs only with no upscaler or after KRU.</summary>
+	float StagedSupersample => StagedUpscaler is UpscalerMode.Off or UpscalerMode.KRU
+		&& float.TryParse( Find( "gfx.supersample" )?.Value?.ToString(), NumberStyles.Float, CultureInfo.InvariantCulture, out var v ) ? v : 1.0f;
+
 	/// <summary>FSR3 and DLSS do their own anti-aliasing.</summary>
 	bool StagedTemporalUpscaler => StagedUpscaler is UpscalerMode.FSR3 or UpscalerMode.DLSS;
 
@@ -833,7 +874,8 @@ public class SettingsCatalog
 		{
 			new( "#menu.settings.off", UpscalerMode.Off ),
 			new( "#menu.settings.fsr", UpscalerMode.FSR1 ),
-			new( "#menu.settings.fsr3", UpscalerMode.FSR3 )
+			new( "#menu.settings.fsr3", UpscalerMode.FSR3 ),
+			new( "KRU", UpscalerMode.KRU )
 		};
 
 		if ( includeSelectedDlss || RenderSettings.IsUpscalerModeSupported( UpscalerMode.DLSS ) )
