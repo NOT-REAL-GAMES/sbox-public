@@ -95,13 +95,13 @@ internal sealed partial class SceneBridge
 		if ( viewport.Width < 1 || viewport.Height < 1 ) return;
 		var backend = (BorealisVulkanRenderBackend)RenderBackend.Default;
 
-		// The main view outside the tools upscales as the player's settings ask, as native's does
+		// The main view outside the tools upscales as the player's settings ask, in the editor too unless r_upscaling_editor is off
 		BorealisVulkanFrame frame = null;
 		RenderView overlay = null;
 		if ( !camera.UIOnly && camera.World.IsValid() )
 		{
 			var part = PartOfWindow( viewport, renderSize );
-			frame = RenderScene( backend, camera, part ? viewport.Size : renderSize, window.Samples, setup, out var state, upscale: !Application.IsEditor && !camera.ToolsView, inWindow: true, destination: window, fullTarget: part );
+			frame = RenderScene( backend, camera, part ? viewport.Size : renderSize, window.Samples, setup, out var state, upscale: BorealisVulkanUpscaler.Upscales( camera.ToolsView ), inWindow: true, destination: window, fullTarget: part );
 			overlay = state.View;
 		}
 		else
@@ -178,7 +178,7 @@ internal sealed partial class SceneBridge
 		var viewport = PixelViewport( camera, size );
 		if ( viewport.Width < 1 || viewport.Height < 1 ) return;
 		var part = PartOfWindow( viewport, size );
-		RenderScene( backend, camera, part ? viewport.Size : size, samples, setup, out _, upscale: !Application.IsEditor && !camera.ToolsView,
+		RenderScene( backend, camera, part ? viewport.Size : size, samples, setup, out _, upscale: BorealisVulkanUpscaler.Upscales( camera.ToolsView ),
 			destination: Sandbox.Engine.GameWindow.Current?.Borealis, fullTarget: part )?.Release();
 
 		// Never drawn: what its plan gave the output copy is planned again with its next frame
@@ -605,7 +605,7 @@ internal sealed partial class SceneBridge
 
 		// At the upscaler's render size when it upscales the camera, as it did last frame
 		var setup = lead.MainView;
-		if ( !Application.IsEditor && !lead.ToolsView && views.TryGetValue( new ViewKey( lead._cameraId, setup.ViewHash ), out var states ) && states.Main?.GpuUpscaler is { } upscaler && upscaler.Active != BorealisVulkanUpscaler.Mode.Off )
+		if ( BorealisVulkanUpscaler.Upscales( lead.ToolsView ) && views.TryGetValue( new ViewKey( lead._cameraId, setup.ViewHash ), out var states ) && states.Main?.GpuUpscaler is { } upscaler && upscaler.Active != BorealisVulkanUpscaler.Mode.Off )
 		{
 			if ( upscaler.Jittered || upscaler.DisplaySize != new Vector2Int( (int)renderSize.x, (int)renderSize.y ) ) return null;
 			renderSize = upscaler.RenderSize;

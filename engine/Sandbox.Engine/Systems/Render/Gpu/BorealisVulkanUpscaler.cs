@@ -20,6 +20,16 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	[ConVar( "r_supersample", Saved = true, Min = 1, Max = 3, Help = "Supersample the scene by this much each way and resolve it with TENT's tent filter (1 = off, 1-3). Only without an upscaler." )]
 	internal static float Supersample { get; set; } = 1.0f;
 
+	/// <summary>
+	/// The editor upscales its game views (the Game tab, play mode) as the player's settings ask. The scene view (a tools
+	/// camera) always draws at native resolution.
+	/// </summary>
+	[ConVar( "r_upscaling_editor", Saved = true, Help = "In the editor, upscale game views (Game tab, play mode) as r_upscaling and r_supersample ask. The scene view stays native. 0 = native everywhere in the editor." )]
+	internal static bool InEditor { get; set; } = true;
+
+	/// <summary>Whether a camera's main view upscales as the player's settings ask: never a tools camera's.</summary>
+	internal static bool Upscales( bool toolsView ) => !toolsView && (!Application.IsEditor || InEditor);
+
 	/// <summary>KRU keeps a history: the last frame's output, reprojected and brought into line with this frame.</summary>
 	[ConVar( "r_kru_temporal", Saved = true, Help = "KRU (r_upscaling 5) blends in the last frame's output, reprojected by motion and depth (KRU 27's temporal path). 0 = spatial only." )]
 	internal static bool KruTemporalEnabled { get; set; } = true;
