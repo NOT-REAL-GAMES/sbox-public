@@ -23,6 +23,10 @@ internal static class Bootstrap
 		stages.Add( (new BuildDisplay.StageRow( "Shaders" ), new BuildShaders().Run) );
 		try
 		{
+			// Managed clears game/bin/managed. Shaders and content still need the tools it puts there.
+			using var checkoutLock = TryLockCheckout();
+			if ( checkoutLock is null ) return ExitCode.Failure;
+
 			Log.StartBootstrap( verbose );
 			Log.Record( $"Bootstrap started in {Directory.GetCurrentDirectory()} (public: {Build.IsPublicSourceDistribution()}, verbose: {verbose})" );
 			string failedStage = null;
@@ -77,6 +81,19 @@ internal static class Bootstrap
 		finally
 		{
 			Log.FinishBootstrap();
+		}
+	}
+
+	private static FileStream TryLockCheckout()
+	{
+		try
+		{
+			return TreeInstall.Lock( Path.Combine( "game", "bin", ".sbox-bootstrap.lock" ), TimeSpan.Zero );
+		}
+		catch ( TimeoutException ex )
+		{
+			Log.Error( $"Could not lock this checkout for setup. If setup is already running, wait for it to finish.\n{ex.GetBaseException().Message}" );
+			return null;
 		}
 	}
 }

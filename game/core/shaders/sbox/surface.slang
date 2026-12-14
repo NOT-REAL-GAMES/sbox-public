@@ -44,6 +44,10 @@ public struct SurfaceOutput
 	// Disable specular explicitly to remove grazing-angle Fresnel reflections, which persist even with zero specular colour.
 	public bool Specular = true;
 
+	// Off for a surface whose Light hook does all of its direct lighting: the engine's own direct diffuse and specular are
+	// taken back out, its indirect light (probes, lightmaps, GI, the environment and screen-space reflections) kept
+	public bool DirectLighting = true;
+
 	// Off for a surface the depth prepass doesn't hold: screen-space reflections were traced from the surface behind it
 	public bool ScreenReflections = true;
 

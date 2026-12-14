@@ -572,6 +572,13 @@ float4 SurfaceShadeCombiner( PixelInput i, SurfaceOutput s, uint opacityTexture,
 		terms.vSpecular = 0;
 		terms.vIndirectSpecular = 0;
 	}
+	// Direct lighting off: the lights' diffuse and specular taken back out (the Light hook's terms stay)
+	if ( !s.DirectLighting )
+	{
+		o.vColor.rgb -= terms.vDiffuse.rgb * f.vDiffuseColor.rgb + terms.vSpecular.rgb;
+		terms.vDiffuse = 0;
+		terms.vSpecular = 0;
+	}
 	float4 lit = o.vColor;
 	[branch]
 	if ( s.OverlayMode != 0 && !ToolsVis::WantsToolsVis() )
