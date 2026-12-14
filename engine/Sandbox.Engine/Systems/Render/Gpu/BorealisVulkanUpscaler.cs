@@ -24,7 +24,14 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	[ConVar( "r_kru_temporal", Saved = true, Help = "KRU (r_upscaling 5) blends in the last frame's output, reprojected by motion and depth (KRU 27's temporal path). 0 = spatial only." )]
 	internal static bool KruTemporalEnabled { get; set; } = true;
 
-	[ConVar( "r_kru_debug", Help = "Show KRU's history use instead of the picture: red = how much history a pixel took, green = history exact enough to go unclamped, blue = depth agreed with the last frame." )]
+	/// <summary>
+	/// KRU's history gathers sub-pixel samples: the camera is jittered each frame, as a temporal upscaler's is, and each
+	/// display pixel takes most from the frames whose samples fell nearest it. An extension of KRU 27, whose grid is fixed.
+	/// </summary>
+	[ConVar( "r_kru_jitter", Saved = true, Help = "Jitter the camera under KRU's history so it gathers sub-pixel samples over frames (needs r_kru_temporal). 0 = KRU 27's fixed grid." )]
+	internal static bool KruJitterEnabled { get; set; } = true;
+
+	[ConVar( "r_kru_debug", Help = "Show KRU's history use instead of the picture: red = how much history a pixel took, green = history exact enough to go unclamped (fixed grid) or how near this frame's sample fell (jittered), blue = depth agreed with the last frame." )]
 	internal static bool KruDebugView { get; set; }
 
 	static readonly StringToken FsrInput = "FsrInput";
@@ -51,6 +58,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	static readonly StringToken KruRes = "KruRes";
 	static readonly StringToken KruTrust = "KruTrust";
 	static readonly StringToken KruDebug = "KruDebug";
+	static readonly StringToken KruJitter = "KruJitter";
+	static readonly StringToken KruOldJitter = "KruOldJitter";
+	static readonly StringToken KruJittered = "KruJittered";
 	static readonly StringToken TentSource = "TentSource";
 	static readonly StringToken TentOutput = "TentOutput";
 	static readonly StringToken TentInputSize = "TentInputSize";
@@ -135,7 +145,13 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	public bool IsTemporal => temporal is not null && Active is Mode.Fsr3 or Mode.Dlss;
 
 	/// <summary>Whether KRU runs with its history this frame: unjittered, but it reads motion vectors.</summary>
-	public bool KruTemporal => Active == Mode.Kru && KruTemporalEnabled;
+	public bool KruTemporal => Active == Mode.Kru && KruTemporalEnabled && kruTemporalAllowed;
+
+	/// <summary>Whether KRU's history runs on a jittered camera this frame.</summary>
+	public bool KruJitters => KruTemporal && KruJitterEnabled;
+
+	/// <summary>Whether the frame is drawn with a sub-pixel offset: a temporal upscaler's, or KRU's.</summary>
+	public bool Jittered => IsTemporal || KruJitters;
 
 	/// <summary>Whether this frame's upscaler reads motion vectors, objects' own motion included.</summary>
 	public bool UsesMotion => IsTemporal || KruTemporal;
@@ -177,7 +193,11 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	readonly RenderTarget[] kruMotionTarget = new RenderTarget[2];
 	static Material kruMotionMaterial;
 	int kruParity;
-	bool kruHistoryValid, kruMotionReady;
+	bool kruHistoryValid, kruMotionReady, kruTemporalAllowed = true;
+
+	// The jitter each of the two motion textures was drawn with, in render pixels
+	readonly Vector2[] kruJitter = new Vector2[2];
+	int kruJitterIndex;
 
 	/// <summary>
 	/// Selects render size and jitter before scene rendering. Without temporal history, FSR3 and DLSS fall back to FSR1
@@ -195,6 +215,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 
 		// KRU at the display size has nothing to do
 		if ( mode == Mode.Kru && scale >= 1.0f ) mode = Mode.Off;
+
+		// A camera that asks for no anti-aliasing gets KRU's spatial path alone
+		kruTemporalAllowed = temporalAllowed;
 		DisplaySize = display;
 		var render = new Vector2Int( Math.Max( 1, (int)(scale * display.x) ), Math.Max( 1, (int)(scale * display.y) ) );
 
@@ -239,8 +262,33 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			Jitter = new Vector2( x, y );
 		}
 
+		if ( KruJitters )
+		{
+			// A Halton sequence over the pixel, longer the more display pixels a source pixel covers (as FSR's is)
+			var phases = Math.Max( 8, (int)MathF.Ceiling( 8.0f / (scale * scale) ) );
+			kruJitterIndex = kruJitterIndex % phases + 1;
+			Jitter = new Vector2( Halton( kruJitterIndex, 2 ) - 0.5f, Halton( kruJitterIndex, 3 ) - 0.5f );
+
+			// Textures at the display's mip: the history resolves what the render size alone would alias
+			backend.RequestMipBias( MathF.Log2( scale ) );
+		}
+
+		kruJitter[kruParity] = Jitter;
+
 		MakeTargets();
 		return true;
+	}
+
+	static float Halton( int index, int radix )
+	{
+		float fraction = 1.0f, result = 0.0f;
+		for ( ; index > 0; index /= radix )
+		{
+			fraction /= radix;
+			result += fraction * (index % radix);
+		}
+
+		return result;
 	}
 
 	/// <summary>Resets temporal history on a camera cut to avoid blending unrelated views.</summary>
@@ -564,6 +612,7 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		var current = kruParity;
 		var last = 1 - current;
 		var history = kruMotionReady && kruHistoryValid && !resetHistory;
+		var jittered = KruJitters;
 		var index = 0;
 
 		// Every texture slot bound: what the pass reads, else a texture it doesn't write
@@ -591,6 +640,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			a.Set( KruOutputSize, fullSize );
 			a.Set( KruExposure, exposure );
 			a.Set( KruDebug, KruDebugView ? 1 : 0 );
+			a.Set( KruJitter, kruJitter[current] );
+			a.Set( KruOldJitter, kruJitter[last] );
+			a.Set( KruJittered, jittered ? 1 : 0 );
 			kru.DispatchWithAttributes( a, size.x, size.y, 1 );
 		}
 
@@ -598,8 +650,13 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		if ( history )
 		{
 			Pass( KruWarpPass, kruWarp, full );
-			Pass( KruErrors, kruRes, low );
-			Pass( KruConfidence, kruTrust, low );
+
+			// The fixed grid's test of the history against this frame's source: a jittered sample is meant to differ
+			if ( !jittered )
+			{
+				Pass( KruErrors, kruRes, low );
+				Pass( KruConfidence, kruTrust, low );
+			}
 		}
 
 		// Two display-size images: A is kruImage, and B borrows the output until the last pass writes it from A

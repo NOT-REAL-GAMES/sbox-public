@@ -607,7 +607,7 @@ internal sealed partial class SceneBridge
 		var setup = lead.MainView;
 		if ( !Application.IsEditor && !lead.ToolsView && views.TryGetValue( new ViewKey( lead._cameraId, setup.ViewHash ), out var states ) && states.Main?.GpuUpscaler is { } upscaler && upscaler.Active != BorealisVulkanUpscaler.Mode.Off )
 		{
-			if ( upscaler.IsTemporal || upscaler.DisplaySize != new Vector2Int( (int)renderSize.x, (int)renderSize.y ) ) return null;
+			if ( upscaler.Jittered || upscaler.DisplaySize != new Vector2Int( (int)renderSize.x, (int)renderSize.y ) ) return null;
 			renderSize = upscaler.RenderSize;
 		}
 

@@ -23,6 +23,11 @@
 //   CONFIDENCE res -> trust             how far the history can be trusted, and whether it is close enough to go unclamped
 //   RESOLVE    A+error, warp+res -> output and the next frame's history
 // The light that the temporal passes compare is the tonemapped linear light (KruCompress), KRU's SDR range.
+//
+// Jittered (r_kru_jitter, an extension of KRU 27, whose grid is fixed): the camera moves by a sub-pixel offset each frame,
+// so every pass places the source that offset from the display's grid. ERRORS and CONFIDENCE do not run: a jittered
+// sample is meant to differ from the history. RESOLVE instead holds the history to the range of the source samples around
+// the pixel and takes more of this frame where its sample fell nearer the pixel's middle.
 
 #include "sbox/pass.slangh"
 
@@ -48,6 +53,11 @@ float2 g_vKruOutputSize	< Attribute( "KruOutputSize" ); >;
 float g_flKruExposure	< Attribute( "KruExposure" ); Default( 1.0f ); >;
 // r_kru_debug: RESOLVE shows how much history each pixel took (red), how exact it was (green) and where depth agreed (blue)
 int g_nKruDebug			< Attribute( "KruDebug" ); Default( 0 ); >;
+// This frame's projection jitter and the last frame's, in source pixels: a source pixel shows what an unjittered frame
+// would show that far to its upper left. Zero on the fixed grid.
+float2 g_vKruJitter		< Attribute( "KruJitter" ); >;
+float2 g_vKruOldJitter	< Attribute( "KruOldJitter" ); >;
+int g_nKruJittered		< Attribute( "KruJittered" ); Default( 0 ); >;
 
 // The scene's colour at the render size, linear HDR
 Texture2D<float4>	g_tKruSource	< Attribute( "KruSource" ); SrgbRead( false ); >;
@@ -102,9 +112,15 @@ float3 KruLevel( int2 p )
 // Match the FP16 intermediate that was stored between correction and diffusion
 float3 KruHalfRound( float3 v ) { return f16tof32( f32tof16( v ) ); }
 
+// A display pixel's middle in the source's pixels
+float2 KruSourceAt( int2 pixel )
+{
+	return ( float2( pixel ) + 0.5 ) * g_vKruInputSize / g_vKruOutputSize + g_vKruJitter;
+}
+
 float3 KruErrorAt( int2 k )
 {
-	return g_tKruError.SampleLevel( g_sKruLinearClamp, ( float2( k ) + 0.5 ) / g_vKruOutputSize, 0 ).rgb;
+	return g_tKruError.SampleLevel( g_sKruLinearClamp, KruSourceAt( k ) / g_vKruInputSize, 0 ).rgb;
 }
 
 float4 KruCubic( float x )
@@ -135,8 +151,8 @@ float3 KruSlope( float3 m, float3 a, float3 b )
 // KRU's limited plane with cubic support and a local thin-stroke fit. The centre sample anchors a compact line or peak.
 float3 KruPlane( int2 pixel )
 {
-	float2 q = ( float2( pixel ) + 0.5 ) * g_vKruInputSize / g_vKruOutputSize;
-	int2 k = int2( q );
+	float2 q = KruSourceAt( pixel );
+	int2 k = int2( floor( q ) );
 	float2 d = frac( q ) - 0.5;
 	float3 a = KruLevel( k ), l = KruLevel( k - int2( 1, 0 ) ), r = KruLevel( k + int2( 1, 0 ) );
 	float3 t = KruLevel( k - int2( 0, 1 ) ), b = KruLevel( k + int2( 0, 1 ) );
@@ -177,14 +193,14 @@ float3 KruDiffuse( int2 k )
 float3 KruResidual( int2 p )
 {
 	float2 ratio = g_vKruOutputSize / g_vKruInputSize;
-	float2 lo = float2( p ) * ratio, hi = lo + ratio;
+	float2 lo = ( float2( p ) - g_vKruJitter ) * ratio, hi = lo + ratio;
 	float3 sum = 0;
-	[loop] for ( int y = int( lo.y ); y < ceil( hi.y ); y++ )
-		[loop] for ( int x = int( lo.x ); x < ceil( hi.x ); x++ )
+	[loop] for ( int y = int( floor( lo.y ) ); y < ceil( hi.y ); y++ )
+		[loop] for ( int x = int( floor( lo.x ) ); x < ceil( hi.x ); x++ )
 		{
 			float2 a = float2( x, y );
 			float2 weight = min( hi, a + 1 ) - max( lo, a );
-			float3 v = g_tKruImage.Load( int3( min( int2( x, y ), int2( g_vKruOutputSize ) - 1 ), 0 ) ).rgb;
+			float3 v = g_tKruImage.Load( int3( clamp( int2( x, y ), 0, int2( g_vKruOutputSize ) - 1 ), 0 ) ).rgb;
 			sum += v * v * ( weight.x * weight.y );
 		}
 	return KruLevel( p ) - sqrt( max( 0, sum / ( ratio.x * ratio.y ) ) );
@@ -193,7 +209,7 @@ float3 KruResidual( int2 p )
 // The source pixel under a display pixel
 int2 KruCell( int2 p )
 {
-	return min( int2( ( float2( p ) + 0.5 ) * g_vKruInputSize / g_vKruOutputSize ), int2( g_vKruInputSize ) - 1 );
+	return clamp( int2( floor( KruSourceAt( p ) ) ), 0, int2( g_vKruInputSize ) - 1 );
 }
 
 float KruBlend( float a, float b, float t ) { return a + ( b - a ) * t; }
@@ -204,11 +220,30 @@ float4 KruWarp( int2 p )
 	float2 scale = g_vKruOutputSize / g_vKruInputSize;
 	int2 k = KruCell( p );
 	float4 m = g_tKruMotion.Load( int3( k, 0 ) );
-	float2 at = float2( p ) + m.xy * scale;
+	// The motion was measured between two jittered frames: less their jitters, it is the picture's own
+	float2 at = float2( p ) + ( m.xy + g_vKruJitter - g_vKruOldJitter ) * scale;
 	float2 clamped = clamp( at, 0, g_vKruOutputSize - 1 );
-	int2 past = min( int2( ( clamped + 0.5 ) / scale ), int2( g_vKruInputSize ) - 1 );
+	int2 past = clamp( int2( floor( ( clamped + 0.5 ) / scale + g_vKruOldJitter ) ), 0, int2( g_vKruInputSize ) - 1 );
 	float oldZ = g_tKruOldMotion.Load( int3( past, 0 ) ).z;
-	bool live = all( at >= -0.5 ) && all( at < g_vKruOutputSize - 0.5 ) && abs( m.z - oldZ ) <= 0.05 * m.z;
+	bool live = all( at >= -0.5 ) && all( at < g_vKruOutputSize - 0.5 );
+	if ( g_nKruJittered != 0 )
+	{
+		// At a silhouette the jitter moves a pixel between the two surfaces from frame to frame: the history lives where
+		// its depth is any that the source samples around the pixel span
+		float nearest = m.z, farthest = m.z;
+		[unroll] for ( int dy = -1; dy <= 1; dy++ )
+			[unroll] for ( int dx = -1; dx <= 1; dx++ )
+			{
+				float z = g_tKruMotion.Load( int3( clamp( k + int2( dx, dy ), 0, int2( g_vKruInputSize ) - 1 ), 0 ) ).z;
+				nearest = min( nearest, z );
+				farthest = max( farthest, z );
+			}
+		live = live && oldZ >= 0.95 * nearest && oldZ <= 1.05 * farthest;
+	}
+	else
+	{
+		live = live && abs( m.z - oldZ ) <= 0.05 * m.z;
+	}
 
 	int2 p0 = int2( clamped ), p1 = min( p0 + 1, int2( g_vKruOutputSize ) - 1 );
 	float2 f = clamped - p0;
@@ -222,14 +257,14 @@ float4 KruWarp( int2 p )
 float4 KruErrors( int2 k )
 {
 	float2 ratio = g_vKruOutputSize / g_vKruInputSize;
-	float2 lo = float2( k ) * ratio, hi = lo + ratio;
+	float2 lo = ( float2( k ) - g_vKruJitter ) * ratio, hi = lo + ratio;
 	float3 sum = 0;
-	[loop] for ( int y = int( lo.y ); y < ceil( hi.y ); y++ )
-		[loop] for ( int x = int( lo.x ); x < ceil( hi.x ); x++ )
+	[loop] for ( int y = int( floor( lo.y ) ); y < ceil( hi.y ); y++ )
+		[loop] for ( int x = int( floor( lo.x ) ); x < ceil( hi.x ); x++ )
 		{
 			float2 a = float2( x, y );
 			float2 weight = min( hi, a + 1 ) - max( lo, a );
-			sum += g_tKruWarp.Load( int3( min( int2( x, y ), int2( g_vKruOutputSize ) - 1 ), 0 ) ).rgb * ( weight.x * weight.y );
+			sum += g_tKruWarp.Load( int3( clamp( int2( x, y ), 0, int2( g_vKruOutputSize ) - 1 ), 0 ) ).rgb * ( weight.x * weight.y );
 		}
 	float3 prediction = max( 0, sum / ( ratio.x * ratio.y ) );
 	float3 level = KruLevel( k ), light = level * level;
@@ -256,6 +291,12 @@ float3 KruLifted( int2 q )
 	return max( 0, g_tKruImage.Load( int3( q, 0 ) ).rgb + 0.95 * KruErrorAt( q ) );
 }
 
+// Jittered: how much of this frame a pixel takes, from least where its sample fell far off to most where it fell on the
+// pixel's middle, falling off over this many source pixels
+#define KRU_JITTER_LEAST 0.05
+#define KRU_JITTER_MOST 0.30
+#define KRU_JITTER_SIGMA 0.35
+
 // The spatial result blended with the history brought into line with this frame, held to the spatial neighbourhood
 // unless the history was exact
 float3 KruResolve( int2 p, out float3 debug )
@@ -263,13 +304,37 @@ float3 KruResolve( int2 p, out float3 debug )
 	float3 r = KruLifted( p );
 	float3 light = r * r;
 	float4 warp = g_tKruWarp.Load( int3( p, 0 ) );
+
+	if ( g_nKruJittered != 0 )
+	{
+		// How near this frame's sample fell to the pixel's middle, in source pixels
+		float2 q = KruSourceAt( p );
+		int2 cell = int2( floor( q ) );
+		float2 away = q - ( float2( cell ) + 0.5 );
+		float near = exp( -dot( away, away ) / ( 2.0 * KRU_JITTER_SIGMA * KRU_JITTER_SIGMA ) );
+		float take = lerp( KRU_JITTER_LEAST, KRU_JITTER_MOST, near );
+		debug = float3( ( 1 - take ) * warp.a, near, warp.a );
+		if ( warp.a <= 0 ) return light;
+
+		// The history held to what the source samples around the pixel span, with this frame's own result
+		float3 least = light, most = light;
+		[unroll] for ( int dy = -1; dy <= 1; dy++ )
+			[unroll] for ( int dx = -1; dx <= 1; dx++ )
+			{
+				float3 level = KruLevel( cell + int2( dx, dy ) );
+				least = min( least, level * level );
+				most = max( most, level * level );
+			}
+		return lerp( clamp( warp.rgb, least, most ), light, take );
+	}
+
 	int2 k = KruCell( p );
 	float2 trust = g_tKruTrust.Load( int3( k, 0 ) ).xy;
 	float t = 0.65 * trust.x * warp.a;
 	debug = float3( t / 0.65, trust.y, warp.a );
 	if ( t <= 0 ) return light;
 
-	float3 history = warp.rgb + g_tKruRes.SampleLevel( g_sKruLinearClamp, ( float2( p ) + 0.5 ) / g_vKruOutputSize, 0 ).rgb;
+	float3 history = warp.rgb + g_tKruRes.SampleLevel( g_sKruLinearClamp, KruSourceAt( p ) / g_vKruInputSize, 0 ).rgb;
 	float3 lo = r, hi = r;
 	const int2 off[4] = { int2( -1, 0 ), int2( 1, 0 ), int2( 0, -1 ), int2( 0, 1 ) };
 	[unroll] for ( int i = 0; i < 4; i++ )
