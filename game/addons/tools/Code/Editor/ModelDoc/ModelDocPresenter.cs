@@ -754,6 +754,26 @@ public static class ModelDocPropertyAdapter
 			[("PhysicsHullFromRender", "maxHullVertices")] = new Kv3IntValue( 32 )
 		};
 
+	// Material groups transfer their members by hand, so the schema lists none of them. Without these a new group has
+	// nothing to edit; the order is the order the node editor shows them in.
+	private static readonly IReadOnlyDictionary<string, (string Member, Func<Kv3Value> Value)[]> s_customTransferDefaults =
+		new Dictionary<string, (string, Func<Kv3Value>)[]>( StringComparer.Ordinal )
+		{
+			["DefaultMaterialGroup"] =
+			[
+				("use_global_default", () => new Kv3BooleanValue( false )),
+				("global_default_material", () => new Kv3StringValue( "" )),
+				("remaps", () => new Kv3ArrayValue()),
+			],
+			["MaterialGroup"] =
+			[
+				("name", () => new Kv3StringValue( "" )),
+				("use_global_default", () => new Kv3BooleanValue( false )),
+				("global_default_material", () => new Kv3StringValue( "" )),
+				("remaps", () => new Kv3ArrayValue()),
+			],
+		};
+
 	// Names these members hold, for members whose schema entry has no name subtype of its own.
 	private static readonly IReadOnlyDictionary<string, string> s_subtypeOverrides =
 		new Dictionary<string, string>( StringComparer.Ordinal )
@@ -786,6 +806,13 @@ public static class ModelDocPropertyAdapter
 			return true;
 		}
 
+		if ( s_customTransferDefaults.TryGetValue( node.ClassName, out var custom ) &&
+			custom.FirstOrDefault( x => x.Member == name ) is { Value: { } create } )
+		{
+			value = create();
+			return true;
+		}
+
 		var attribute = ModelDocSchemaData.Instance.GetInheritedAttributes( node.Schema.ClassName )
 			.LastOrDefault( x => x.SerializedName == name );
 
@@ -802,6 +829,7 @@ public static class ModelDocPropertyAdapter
 
 		var names = ModelDocSchemaData.Instance.GetInheritedAttributes( node.Schema.ClassName )
 			.Select( x => x.SerializedName )
+			.Concat( s_customTransferDefaults.GetValueOrDefault( node.ClassName )?.Select( x => x.Member ) ?? [] )
 			.Distinct( StringComparer.Ordinal );
 
 		foreach ( var name in names )
