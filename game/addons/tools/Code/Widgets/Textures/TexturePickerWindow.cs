@@ -13,6 +13,7 @@ namespace Editor;
 internal sealed class TexturePickerWindow : Panel
 {
 	readonly Widget owner;
+	readonly Panel panelOwner;
 	readonly SerializedProperty property;
 	readonly PanelWindow window;
 	readonly Action restoreOriginalValues;
@@ -71,7 +72,7 @@ internal sealed class TexturePickerWindow : Panel
 			}
 
 			window.SetIcon( icon );
-			window.Root.AddChild( new TexturePickerWindow( window, owner, property ) );
+			window.Root.AddChild( new TexturePickerWindow( window, owner, null, property, null, null ) );
 			window.MoveToCenter();
 			window.Focus();
 
@@ -84,11 +85,54 @@ internal sealed class TexturePickerWindow : Panel
 		}
 	}
 
-	TexturePickerWindow( PanelWindow window, Widget owner, SerializedProperty property )
+	/// <summary>
+	/// Open the picker for a property a panel edits (an editor that's a <see cref="PanelWindow"/>, with no widget to own
+	/// it). <paramref name="sources"/> leaves out the texture sources the property can't hold, and
+	/// <paramref name="startFolder"/> is where From Disk opens when the property names no file yet.
+	/// </summary>
+	internal static void Open( Panel owner, SerializedProperty property, Func<Type, bool> sources = null, string startFolder = null )
+	{
+		if ( !owner.IsValid() || !property.IsValid || !property.IsEditable ) return;
+
+		var existing = PanelWindow.All.SelectMany( w => w.Root.Children ).OfType<TexturePickerWindow>().FirstOrDefault( p => p.panelOwner == owner );
+		if ( existing is not null )
+		{
+			existing.window.Focus();
+			return;
+		}
+
+		using var icon = new Bitmap( 64, 64 );
+		icon.DrawText( new TextRendering.Scope( "texture", Theme.Blue, 48, "Material Symbols Outlined" ), new Rect( 8, 0, 56, 64 ), TextFlag.LeftCenter );
+
+		PanelWindow window = null;
+		try
+		{
+			window = new PanelWindow( $"Texture Picker ({property.DisplayName})", new Vector2( 1280, 740 ) );
+			window.MinSize = new( 920, 520 );
+
+			// Above the editor it was opened from, which stays usable
+			if ( PanelWindow.FromPanel( owner ) is { } parent ) window.Owner = parent;
+
+			window.SetIcon( icon );
+			window.Root.AddChild( new TexturePickerWindow( window, null, owner, property, sources, startFolder ) );
+			window.MoveToCenter();
+			window.Focus();
+
+			// The picker now keeps the window until it closes.
+			window = null;
+		}
+		finally
+		{
+			window?.Dispose();
+		}
+	}
+
+	TexturePickerWindow( PanelWindow window, Widget owner, Panel panelOwner, SerializedProperty property, Func<Type, bool> sourceFilter, string startFolder )
 	{
 		this.window = window;
 		this.property = property;
 		this.owner = owner;
+		this.panelOwner = panelOwner;
 		restoreOriginalValues = AssetPickerEdit.CaptureOriginalValues<Texture>( property );
 		StyleSheet.Load( "/styles/texturepicker.scss" );
 		AddClass( "editor-window texture-picker" );
@@ -99,7 +143,7 @@ internal sealed class TexturePickerWindow : Panel
 		files.Add.Label( "ASSETS", "source-heading" );
 		var generators = palette.Add.Panel( "source-group" );
 		generators.Add.Label( "GENERATORS", "source-heading" );
-		foreach ( var type in EditorTypeLibrary.GetGenericTypes( typeof( ResourceGenerator<> ), [typeof( Texture )] ).Where( t => !t.TargetType.IsAbstract ).OrderBy( t => t.Order ).ThenBy( t => t.Title ) )
+		foreach ( var type in EditorTypeLibrary.GetGenericTypes( typeof( ResourceGenerator<> ), [typeof( Texture )] ).Where( t => !t.TargetType.IsAbstract && (sourceFilter is null || sourceFilter( t.TargetType )) ).OrderBy( t => t.Order ).ThenBy( t => t.Title ) )
 		{
 			var icon = type.TargetType == typeof( ImageFileGenerator ) ? "folder" : type.Icon;
 			var group = IsFileSource( type ) ? files : generators;
@@ -143,6 +187,7 @@ internal sealed class TexturePickerWindow : Panel
 			start = hint.Pattern;
 
 		var folder = Path.GetDirectoryName( start )?.Replace( '\\', '/' );
+		if ( string.IsNullOrEmpty( folder ) || !FileSystem.Content.DirectoryExists( folder ) ) folder = startFolder?.Replace( '\\', '/' );
 		if ( !string.IsNullOrEmpty( folder ) && FileSystem.Content.DirectoryExists( folder ) )
 			diskFolder = folder;
 
@@ -424,7 +469,7 @@ internal sealed class TexturePickerWindow : Panel
 		}
 	}
 
-	bool CanEdit => owner.IsValid && !owner.ReadOnly && property.IsValid && property.IsEditable;
+	bool CanEdit => (owner is not null ? owner.IsValid && !owner.ReadOnly : panelOwner.IsValid()) && property.IsValid && property.IsEditable;
 
 	void SetLiveTexture( Texture texture )
 	{

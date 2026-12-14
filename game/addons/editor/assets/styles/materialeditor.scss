@@ -1,0 +1,95 @@
+@import "modeldoc.scss";
+
+// The material editor wears the model editor's chrome (.modeldoc); these are its own panels
+
+.material-preview
+{
+	position: relative;
+	flex-direction: column;
+	flex-grow: 1;
+	min-height: 0;
+	background-color: $ground;
+
+	> .material-preview-toolbar
+	{
+		flex-shrink: 0;
+		align-items: center;
+		padding: 2px 4px;
+		gap: 2px;
+		border-bottom: 1px solid $line;
+
+		> .button { padding: 0 4px; }
+		> .button.active { background-color: $raised-hover; color: $text; }
+	}
+
+	> .material-view
+	{
+		flex-grow: 1;
+		min-height: 0;
+	}
+}
+
+.material-properties
+{
+	flex-direction: column;
+	flex-grow: 1;
+	min-height: 0;
+	background-color: $ground;
+
+	> .material-problem
+	{
+		flex-shrink: 0;
+		padding: 10px 12px;
+		white-space: normal;
+		color: $text-muted;
+
+		&.hidden { display: none; }
+	}
+
+	> .material-sheet
+	{
+		flex-direction: column;
+		flex-grow: 1;
+		min-height: 0;
+		padding: 4px 6px 12px 6px;
+		overflow-y: scroll;
+
+		> ControlSheet { flex-shrink: 0; }
+		> ControlSheet > .body { overflow: visible; }
+
+		// Shader inputs have long names
+		ControlSheetRow > .left { width: 200px; }
+	}
+}
+
+// An input texture: its image or colour, picked in the texture picker
+.material-texture
+{
+	flex-direction: row;
+	align-items: center;
+	flex-grow: 1;
+	flex-shrink: 1;
+	min-width: 0;
+	height: $control-height;
+	gap: 6px;
+	padding: 0 8px 0 4px;
+	overflow: hidden;
+	border-radius: 8px;
+	background-color: $control;
+	cursor: pointer;
+	pointer-events: all;
+
+	&:hover { background-color: $control-hover; }
+	&.drop-target { outline: 1px solid $accent; }
+
+	> .icon { flex-shrink: 0; font-size: 16px; color: $text-muted; }
+	> .thumb { flex-shrink: 0; width: 18px; height: 18px; border-radius: 3px; background-size: cover; background-position: center; background-color: rgba( white, 0.05 ); }
+	> .thumb.swatch { border: 1px solid $line; }
+	> .name { flex-shrink: 0; font-weight: 600; white-space: nowrap; }
+	> .path { flex-shrink: 1; min-width: 0; opacity: 0.5; font-size: 11px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+	> .placeholder { flex-shrink: 1; min-width: 0; opacity: 0.3; font-style: italic; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+
+	// Left to the shader's default
+	&.unset > .name { font-weight: 400; opacity: 0.6; }
+	&.missing > .icon { color: $danger; }
+}

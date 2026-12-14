@@ -184,7 +184,7 @@ internal class SlangMaterialCompiler : ResourceCompiler
 	/// machine's or a checkout's from before the <c>.shader</c> went) and doesn't count, nor does a VFX <c>.shader</c> in the
 	/// engine's own content folder: the engine's shaders are all Slang, so one there is left from an older engine.
 	/// </summary>
-	static (string Path, string Shader)? ModuleOnly( string shader, List<string> roots )
+	internal static (string Path, string Shader)? ModuleOnly( string shader, List<string> roots )
 	{
 		var standsFor = ShaderAliases.Resolve( shader );
 		// A .shader in the way is a VFX source; a Slang one (told by content, ShaderFormat) is the module itself
@@ -197,7 +197,7 @@ internal class SlangMaterialCompiler : ResourceCompiler
 	/// older engine): where the shader would be or, for a name standing for another (<see cref="ShaderAliases"/>), where that
 	/// one would be. With it, the shader the material compiles for: the name the file is found under. Null when there's none.
 	/// </summary>
-	static (string Path, string Shader)? VfxSource( string shader, List<string> roots )
+	internal static (string Path, string Shader)? VfxSource( string shader, List<string> roots )
 	{
 		var standsFor = ShaderAliases.Resolve( shader );
 		foreach ( var root in roots.Where( r => !ShaderFormat.IsEngineContent( r ) ) )
@@ -227,7 +227,7 @@ internal class SlangMaterialCompiler : ResourceCompiler
 	/// include, so an edited header, or one found in front of it, reads it again. A VFX <c>.shader</c> is read as the
 	/// standalone module it converts to.
 	/// </summary>
-	static (PassModule Module, uint Checksum) Module( string path, List<string> roots )
+	internal static (PassModule Module, uint Checksum) Module( string path, List<string> roots )
 	{
 		var key = string.Join( '\n', [Path.GetFullPath( path ), .. roots] );
 		lock ( modules )
