@@ -18,11 +18,18 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 
 	enum TraceMode { None, Hardware, Software }
 
+	/// <summary>
+	/// What a ray that hits a triangle sees of it: its albedo, eight bits each of red, green and blue, and the light it gives
+	/// off, red, green and blue in nine bits each under a shared five bit exponent (RGB9E5), as split_rc_cs reads them.
+	/// </summary>
+	[StructLayout( LayoutKind.Sequential )]
+	internal readonly record struct TraceSurface( uint Albedo, uint Emission );
+
 	sealed class Geometry : IDisposable
 	{
 		public Bvh Software;
 		public GpuRayTracingScene Hardware;
-		public GpuBuffer<uint> Colours;
+		public GpuBuffer<TraceSurface> Colours;
 		public GpuBuffer<Vector4> Normals;
 
 		public void Dispose()
@@ -34,7 +41,7 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 		}
 	}
 
-	sealed record SoftwareBuild( Task<Bvh> Tree, uint[] Colours );
+	sealed record SoftwareBuild( Task<Bvh> Tree, TraceSurface[] Colours );
 
 	Geometry bound, retired;
 	SoftwareBuild building;
@@ -169,23 +176,23 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 		return hash.ToHashCode();
 	}
 
-	/// <summary>Read model meshes on the main thread and put one colour and geometric normal at each triangle index.</summary>
+	/// <summary>Read model meshes on the main thread and put one surface and geometric normal at each triangle index.</summary>
 	void Build( MeshComponent[] meshes, List<ModelRenderer> models )
 	{
 		var vertices = new List<Vector3>();
-		var colours = new List<uint>();
+		var colours = new List<TraceSurface>();
 		var normals = mode == TraceMode.Hardware ? new List<Vector4>() : null;
-		var albedos = new Dictionary<Material, Vector3>();
+		var surfaces = new Dictionary<Material, (Vector3 Albedo, Vector3 Emission)>();
 		var full = false;
 
 		void Add( Material material, Color tint, Transform transform, ReadOnlySpan<Vector3> points, int[] indices )
 		{
 			if ( full || material?.Flags.IsTranslucent == true ) return;
 
-			var albedo = new Vector3( 0.5f );
-			if ( material is not null && !albedos.TryGetValue( material, out albedo ) )
-				albedos[material] = albedo = BakedLightmap.MaterialColours( material ).Albedo;
-			var colour = Pack( albedo * (Vector3)tint );
+			var surface = (Albedo: new Vector3( 0.5f ), Emission: Vector3.Zero);
+			if ( material is not null && !surfaces.TryGetValue( material, out surface ) )
+				surfaces[material] = surface = BakedLightmap.MaterialColours( material );
+			var colour = new TraceSurface( Pack( surface.Albedo * (Vector3)tint ), PackHdr( surface.Emission * (Vector3)tint ) );
 			for ( int i = 0; i + 2 < indices.Length; i += 3 )
 			{
 				if ( colours.Count == MaxTriangles )
@@ -239,13 +246,13 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 		else building = new SoftwareBuild( Task.Run( () => new Bvh( CollectionsMarshal.AsSpan( vertices ) ) ), colours.ToArray() );
 	}
 
-	void BuildHardware( List<Vector3> positions, List<uint> colours, List<Vector4> normals )
+	void BuildHardware( List<Vector3> positions, List<TraceSurface> colours, List<Vector4> normals )
 	{
 		var result = new Geometry();
 		try
 		{
 			result.Hardware = RenderHost.Current.Device.CreateRayTracingScene( CollectionsMarshal.AsSpan( positions ) );
-			result.Colours = new GpuBuffer<uint>( colours.Count, debugName: "SplitRcRayTracingColors" );
+			result.Colours = new GpuBuffer<TraceSurface>( colours.Count, debugName: "SplitRcRayTracingColors" );
 			result.Colours.SetData( CollectionsMarshal.AsSpan( colours ) );
 			result.Normals = new GpuBuffer<Vector4>( normals.Count, debugName: "SplitRcRayTracingNormals" );
 			result.Normals.SetData( CollectionsMarshal.AsSpan( normals ) );
@@ -275,7 +282,7 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 		var result = new Geometry { Software = completed.Tree.Result };
 		try
 		{
-			result.Colours = new GpuBuffer<uint>( completed.Colours.Length, debugName: "SplitRcTriangleColours" );
+			result.Colours = new GpuBuffer<TraceSurface>( completed.Colours.Length, debugName: "SplitRcTriangleColours" );
 			result.Colours.SetData( completed.Colours.AsSpan() );
 			result.Software.Bind( Scene.RenderAttributes );
 		}
@@ -331,5 +338,29 @@ sealed class GlobalIlluminationSceneSystem : GameObjectSystem<GlobalIllumination
 	{
 		static uint Channel( float value ) => (uint)(Math.Clamp( value, 0, 1 ) * 255 + 0.5f);
 		return Channel( colour.x ) | (Channel( colour.y ) << 8) | (Channel( colour.z ) << 16);
+	}
+
+	/// <summary>
+	/// Light of any brightness in 32 bits (RGB9E5): nine bits each of red, green and blue under a shared exponent, up to about
+	/// 65000, which split_rc_cs's RcUnpackHdr reads back.
+	/// </summary>
+	internal static uint PackHdr( Vector3 colour )
+	{
+		const int Bias = 15, Bits = 9;
+		const float Max = 511.0f / 512.0f * 65536.0f;
+		float r = Math.Clamp( colour.x, 0, Max ), g = Math.Clamp( colour.y, 0, Max ), b = Math.Clamp( colour.z, 0, Max );
+		var largest = MathF.Max( r, MathF.Max( g, b ) );
+		if ( !(largest > 0) ) return 0;
+
+		var exponent = Math.Max( -Bias - 1, (int)MathF.Floor( MathF.Log2( largest ) ) ) + 1 + Bias;
+		var step = MathF.Pow( 2, exponent - Bias - Bits );
+		if ( (int)MathF.Floor( largest / step + 0.5f ) == 1 << Bits )
+		{
+			step *= 2;
+			exponent++;
+		}
+
+		uint Channel( float value ) => (uint)Math.Min( (int)MathF.Floor( value / step + 0.5f ), (1 << Bits) - 1 );
+		return Channel( r ) | (Channel( g ) << 9) | (Channel( b ) << 18) | ((uint)exponent << 27);
 	}
 }

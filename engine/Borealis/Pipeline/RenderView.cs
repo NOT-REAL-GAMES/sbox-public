@@ -174,7 +174,7 @@ public sealed class RenderView
 	/// <summary>
 	/// Whether the view's attributes (<see cref="CameraAttributes"/>) hold the scene's static geometry for global illumination
 	/// rays that leave the screen (<see cref="GlobalIlluminationSettings.OffScreen"/>): a <c>Sandbox.Rendering.Bvh</c>'s
-	/// <c>BvhNodes</c> and <c>BvhTriangles</c>, and <c>SplitRcTriangleColours</c>, a packed colour for each of its triangles.
+	/// <c>BvhNodes</c> and <c>BvhTriangles</c>, and <c>SplitRcTriangleColours</c>, a packed albedo and emission for each of its triangles.
 	/// </summary>
 	public bool GlobalIlluminationScene { get; set; }
 

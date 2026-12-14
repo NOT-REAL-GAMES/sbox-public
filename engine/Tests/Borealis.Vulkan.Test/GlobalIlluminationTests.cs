@@ -69,6 +69,31 @@ public class GlobalIlluminationTests : RenderGpuTest
 	}
 
 	/// <summary>
+	/// A black wall behind the camera that glows green lights the visible floor when the view traces the scene: what a ray hits
+	/// off screen adds the light it gives off.
+	/// </summary>
+	[TestMethod]
+	public void AnOffScreenGlowingWallLightsTheFloorWithRayQueries()
+	{
+		if ( !Device.SupportsRayQueries ) Assert.Inconclusive( "The Vulkan device does not support ray queries." );
+
+		// Green 4 as RGB9E5: exponent 18 (a step of 2^-6), 256 steps of green
+		const uint Glow = (256u << 9) | (18u << 27);
+		var settings = new GlobalIlluminationSettings { Enabled = true, Quality = 0 };
+		var glowing = Render( settings, "offscreen-glowing-wall", hiddenWall: true, wall: (0, Glow) );
+		var dark = Render( settings, "offscreen-dark-wall", hiddenWall: true, wall: (0, 0) );
+
+		var greener = 0;
+		for ( int i = 0; i < glowing.Length; i += 4 )
+		{
+			var tint = (glowing[i + 1] - glowing[i + 2]) - (dark[i + 1] - dark[i + 2]);
+			if ( tint > 5 ) greener++;
+		}
+
+		Assert.IsTrue( greener > Width * Height / 200, $"{greener} visible pixels picked up the hidden wall's green glow" );
+	}
+
+	/// <summary>
 	/// Off, the frame is the one a renderer that never had the cascades draws: nothing of them is left in a frame's shading.
 	/// </summary>
 	[TestMethod]
@@ -103,7 +128,8 @@ public class GlobalIlluminationTests : RenderGpuTest
 		Assert.IsTrue( differing > Width * Height / 20, $"{differing} pixels differ in the debug view" );
 	}
 
-	byte[] Render( GlobalIlluminationSettings settings, string name, bool hiddenWall = false )
+	// wall: the hidden wall's albedo (RGB8) and the light it gives off (RGB9E5), as GlobalIlluminationSceneSystem packs them
+	byte[] Render( GlobalIlluminationSettings settings, string name, bool hiddenWall = false, (uint Albedo, uint Emission)? wall = null )
 	{
 		using var backend = new BackendDevice( Device );
 		var previousHost = RenderHost.Current;
@@ -138,13 +164,15 @@ public class GlobalIlluminationTests : RenderGpuTest
 				new Vector3( -360, -650, -50 ), new Vector3( -360, 650, 350 ), new Vector3( -360, -650, 350 ),
 			] ) : null;
 			using var normals = hiddenWall ? new GpuBuffer<Vector4>( 2, name: "Global illumination wall normals" ) : null;
-			using var colors = hiddenWall ? new GpuBuffer<uint>( 2, name: "Global illumination wall colors" ) : null;
+			// Each triangle's albedo and emission, a uint2 to the shader
+			using var colors = hiddenWall ? new GpuBuffer<uint>( 4, name: "Global illumination wall colors" ) : null;
 			if ( hiddenWall )
 			{
 				view.Rotation = Rotation.From( 35, 0, 0 );
 				view.Position = new Vector3( -160, 0, 110 );
 				normals.SetData( [new Vector4( 1, 0, 0, 0 ), new Vector4( 1, 0, 0, 0 )] );
-				colors.SetData( [0xffu, 0xffu] );
+				var (albedo, emission) = wall ?? (0xffu, 0u);
+				colors.SetData( [albedo, emission, albedo, emission] );
 				view.CameraAttributes = backend.CreateParameters();
 				view.CameraAttributes.Set( "SplitRcRayTracingNormals", normals );
 				view.CameraAttributes.Set( "SplitRcRayTracingColors", colors );

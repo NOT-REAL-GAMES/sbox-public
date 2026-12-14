@@ -133,6 +133,14 @@ internal abstract class RenderBackend
 					bytes = decoded;
 					stored = ImageFormat.RGBA8888;
 				}
+				// Nor BC7, which Borealis compiles colour textures to
+				else if ( stored == ImageFormat.BC7 && compressed )
+				{
+					decoded = ArrayPool<byte>.Shared.Rent( decodedWidth * decodedHeight * 4 );
+					Bc7.Decode( bytes, decodedWidth, decodedHeight, decoded );
+					bytes = decoded;
+					stored = ImageFormat.RGBA8888;
+				}
 
 				if ( stored != format )
 				{

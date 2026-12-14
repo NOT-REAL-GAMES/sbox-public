@@ -71,12 +71,14 @@ int g_nIdsNormals < Attribute( "BorealisIdsNormalsOn" ); Default( 0 ); >;
 	#if D_TRACE_BACKEND == TRACE_SOFTWARE
 		#include "sbox/classes/bvh.slangh"
 
-		// A colour for each of the tree's triangles: eight bits each of red, green and blue (GlobalIlluminationSceneSystem)
-		StructuredBuffer<uint> g_RcTriangleColours < Attribute( "SplitRcTriangleColours" ); >;
+		// Each of the tree's triangles' albedo, eight bits each of red, green and blue, and in y the light it gives off as
+		// RGB9E5 (GlobalIlluminationSceneSystem.TraceSurface)
+		StructuredBuffer<uint2> g_RcTriangleColours < Attribute( "SplitRcTriangleColours" ); >;
 	#elif D_TRACE_BACKEND == TRACE_RAY_QUERY
 		RaytracingAccelerationStructure g_RcRayTracingScene : register( t0, space3 );
 		StructuredBuffer<float4> g_RcRayTracingNormals < Attribute( "SplitRcRayTracingNormals" ); >;
-		StructuredBuffer<uint> g_RcRayTracingColors < Attribute( "SplitRcRayTracingColors" ); >;
+		// The same for each of the scene's triangles
+		StructuredBuffer<uint2> g_RcRayTracingColors < Attribute( "SplitRcRayTracingColors" ); >;
 	#endif
 #endif
 
@@ -634,17 +636,26 @@ bool RcRayProbe( uint2 vRay, out float3 vPositionWs, out float3 vNormalWs, out u
 	}
 
 	#if D_TRACE_BACKEND != 0
-		float3 RcLitAlbedo( uint nColour, float3 vLight )
+		// Light packed as RGB9E5: nine bits each of red, green and blue under a shared exponent (TraceSurface.PackHdr)
+		float3 RcUnpackHdr( uint nPacked )
 		{
+			float flStep = exp2( float( int( nPacked >> 27 ) ) - 24.0 );
+			return float3( nPacked & 511u, ( nPacked >> 9 ) & 511u, ( nPacked >> 18 ) & 511u ) * flStep;
+		}
+
+		// What a hit triangle sends back along the ray: its albedo under the light that reaches it, and the light it gives off
+		float3 RcLitAlbedo( uint2 vSurface, float3 vLight )
+		{
+			uint nColour = vSurface.x;
 			float3 vAlbedo = float3( nColour & 255u, ( nColour >> 8 ) & 255u, ( nColour >> 16 ) & 255u ) * ( 1.0 / 255.0 );
-			return RcLimitRadiance( max( vAlbedo * vLight, 0.0 ) );
+			return RcLimitRadiance( max( vAlbedo * vLight + RcUnpackHdr( vSurface.y ), 0.0 ) );
 		}
 	#endif
 
 	#if D_TRACE_BACKEND == TRACE_SOFTWARE
 		// Carry on through the scene's static geometry where the screen stopped knowing (the paper's rays are all traced
 		// against the scene). What the ray hits is lit by the sun, if nothing static is in the sun's way, and the ambient
-		// light: one bounce, of those two lights only. A ray that hits nothing has left the scene: every cascade but the
+		// light, and adds the light it gives off itself: one bounce, of those lights only. A ray that hits nothing has left the scene: every cascade but the
 		// last learns it is clear, and the last learns nothing, which leaves the sky to the surface's own ambient light.
 		void RcSceneTrace( float3 vOriginWs, float3 vDirectionWs, inout RcTrace trace, inout float3 vRadiance )
 		{

@@ -730,7 +730,7 @@ public sealed partial class BakedLightmap : ISceneCompile
 	}
 
 	/// <summary>
-	/// A material's colour, the average of its first texture times its tints, and the light its self illumination gives off.
+	/// A material's colour, the average of its first texture times its tints, and the light it gives off (<see cref="Emission"/>).
 	/// </summary>
 	internal static (Vector3 Albedo, Vector3 Emission) MaterialColours( Material material )
 	{
@@ -741,7 +741,6 @@ public sealed partial class BakedLightmap : ISceneCompile
 		try
 		{
 			colour = (Average( material.FirstTexture ) ?? colour) * Tint( material, "g_flTintColor" ) * Tint( material, "g_vColorTint" );
-
 		}
 		catch ( Exception e )
 		{
@@ -749,7 +748,49 @@ public sealed partial class BakedLightmap : ISceneCompile
 			Log.Warning( $"Lightmap bake couldn't read {material.Name}'s colour: {e.Message}" );
 		}
 
+		try
+		{
+			// As bright as a half float holds at most
+			emission = Emission( material, colour );
+			emission = new Vector3( Finite( emission.x ), Finite( emission.y ), Finite( emission.z ) );
+		}
+		catch ( Exception e )
+		{
+			Log.Warning( $"Lightmap bake couldn't read the light {material.Name} gives off: {e.Message}" );
+		}
+
 		return (colour, emission);
+
+		static float Finite( float value ) => float.IsNaN( value ) ? 0 : Math.Clamp( value, 0, 65504 );
+	}
+
+	/// <summary>
+	/// The light a material gives off, as its surface writes <c>Emission</c>, at its textures' average colours: standard.shader's
+	/// self illumination (complex and simple read the mask as colour, generic its green channel as a mask), else an
+	/// <c>Emission</c> colour texture times <c>EmissionStrength</c> (Proxima). Zero for a material with neither.
+	/// </summary>
+	static Vector3 Emission( Material material, Vector3 albedo )
+	{
+		if ( material.GetFeature( "F_SELF_ILLUM" ) != 0 )
+		{
+			var mask = material.GetTexture( "SelfIllumMask" );
+			var scale = Value( material, "SelfIllumScale", 1 );
+			var tint = material.TryValue( "SelfIllumTint", out var t ) ? new Vector3( t.x, t.y, t.z ) : Vector3.One;
+			// Packing, as the material converter picks it from the file's shader
+			if ( string.Equals( System.IO.Path.GetFileNameWithoutExtension( material.ShaderName ?? "" ), "generic", StringComparison.OrdinalIgnoreCase ) )
+				return (AverageLinear( mask )?.y ?? 0) * scale * tint * albedo;
+
+			var emission = (Average( mask ) ?? Vector3.Zero) * MathF.Min( MathF.Pow( 2, Value( material, "SelfIllumBrightness", 0 ) ), 65504 ) * Math.Clamp( scale, 0, 1 )
+				* new Vector3( Linear( tint.x ), Linear( tint.y ), Linear( tint.z ) );
+			return Vector3.Lerp( emission, emission * albedo, Value( material, "SelfIllumAlbedoFactor", 1 ) );
+		}
+
+		var strength = Value( material, "EmissionStrength", 0 );
+		if ( strength <= 0 ) return Vector3.Zero;
+		return (Average( material.GetTexture( "Emission" ) ) ?? Vector3.Zero) * strength;
+
+		static float Value( Material material, string name, float fallback ) => material.TryValue( name, out var v ) ? v.x : fallback;
+		static float Linear( float srgb ) => MathF.Pow( Math.Max( srgb, 0 ), 2.2f );
 	}
 
 	// Unset parameters read as zero, which no tint is
@@ -770,6 +811,17 @@ public sealed partial class BakedLightmap : ISceneCompile
 		return new Vector3( Linear( smallest.Average( x => x.r ) ), Linear( smallest.Average( x => x.g ) ), Linear( smallest.Average( x => x.b ) ) );
 
 		static float Linear( double srgb ) => MathF.Pow( (float)srgb / 255.0f, 2.2f );
+	}
+
+	// The same, for a texture that holds data rather than colour
+	static Vector3? AverageLinear( Texture texture )
+	{
+		if ( !texture.IsValid() || texture.IsError ) return null;
+
+		var smallest = texture.GetPixels( texture.Mips - 1 );
+		if ( smallest is not { Length: > 0 } ) return null;
+
+		return new Vector3( (float)smallest.Average( x => x.r ), (float)smallest.Average( x => x.g ), (float)smallest.Average( x => x.b ) ) / 255.0f;
 	}
 
 	static Vector4 WorldTangent( Transform transform, Vector4 tangent ) => new( transform.Rotation * (new Vector3( tangent.x, tangent.y, tangent.z ) * transform.Scale), tangent.w );
