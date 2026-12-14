@@ -374,6 +374,63 @@ public partial class AssetList
 		}
 	}
 
+	// Blender files aren't assets of their own: a model is made from one, and remade whenever the file is saved
+	[Event( "asset.contextmenu", Priority = 50 )]
+	private protected static void OnBlendFileAssetContext( AssetContextMenu e )
+	{
+		var files = e.SelectedList
+			.Select( x => x.AbsolutePath )
+			.Where( x => !string.IsNullOrEmpty( x ) && BlendImporter.IsBlendFile( x ) && File.Exists( x ) )
+			.ToList();
+
+		if ( files.Count == 0 )
+			return;
+
+		e.Menu.AddOption( files.Count == 1 ? "Create Model" : "Create Models", "open_in_new", () =>
+		{
+			foreach ( var file in files )
+			{
+				var model = Path.ChangeExtension( file, ".vmdl" );
+				try
+				{
+					// A model that's already there is kept as it is: only what it's made from is refreshed
+					if ( File.Exists( model ) )
+						BlendImporter.Import( file );
+					else
+						BlendImporter.CreateModel( file, model );
+
+					if ( files.Count == 1 )
+						global::Editor.ModelDoc.ModelDocWindow.OpenFile( model );
+				}
+				catch ( Exception ex )
+				{
+					Log.Warning( $"Couldn't import '{file}': {ex.Message}" );
+				}
+			}
+		} );
+
+		if ( files.Any( x => Directory.Exists( BlendImporter.OutputFolder( x ) ) ) )
+		{
+			e.Menu.AddOption( "Import Again", "refresh", () =>
+			{
+				foreach ( var file in files )
+				{
+					try
+					{
+						var import = BlendImporter.Import( file );
+						Log.Info( $"Imported '{Path.GetFileName( file )}' again: {import.MeshCount} meshes, {import.BoneCount} bones, {import.Animations.Count} animations." );
+						foreach ( var warning in import.Warnings )
+							Log.Warning( $"{Path.GetFileName( file )}: {warning}" );
+					}
+					catch ( Exception ex )
+					{
+						Log.Warning( $"Couldn't import '{file}': {ex.Message}" );
+					}
+				}
+			} );
+		}
+	}
+
 	private static void CreateSceneMesh( SceneEditorSession session, Asset asset )
 	{
 		var mesh = EditorUtility.CreatePolygonMeshFromMeshFile( asset.AbsolutePath );

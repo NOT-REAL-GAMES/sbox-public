@@ -11,7 +11,7 @@ using Vector3 = System.Numerics.Vector3;
 using Vector4 = System.Numerics.Vector4;
 
 /// <summary>
-/// What ModelDoc needs to know about a source mesh file (FBX, OBJ, SMD, DMX) to edit a model: its mesh names,
+/// What ModelDoc needs to know about a source mesh file (FBX, OBJ, SMD, DMX, Blender) to edit a model: its mesh names,
 /// vertex streams, skeleton, triangles, morph channels and animation takes. Read in managed code so the editor
 /// works where the native ModelDoc service isn't built (Linux).
 /// </summary>
@@ -84,7 +84,7 @@ public static class SourceSceneReader
 	public static bool CanRead( string path )
 	{
 		var extension = Path.GetExtension( path ).ToLowerInvariant();
-		return extension is ".fbx" or ".obj" or ".smd" or ".vta" or ".dmx";
+		return extension is ".fbx" or ".obj" or ".smd" or ".vta" or ".dmx" or ".blend";
 	}
 
 	/// <summary>
@@ -110,6 +110,7 @@ public static class SourceSceneReader
 			".obj" => ObjSceneReader.Read( data, Path.GetFileNameWithoutExtension( absolutePath ) ),
 			".smd" or ".vta" => SmdSceneReader.Read( data, Path.GetFileNameWithoutExtension( absolutePath ) ),
 			".dmx" => DmxSceneReader.Read( data ),
+			".blend" => Blend.BlendExport.ToSourceScene( Blend.BlendSceneReader.Read( data, absolutePath ), x => x.Name ),
 			_ => throw new InvalidDataException( $"'{Path.GetExtension( absolutePath )}' files can't be read." )
 		};
 

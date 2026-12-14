@@ -28,9 +28,12 @@ internal sealed class DmxElement
 internal static class DmxSceneReader
 {
 	/// <summary>Seconds; the binary encoding keeps time in ten-thousandths of a second.</summary>
-	private readonly record struct DmxTime( double Seconds );
+	internal readonly record struct DmxTime( double Seconds );
 
-	public static SourceScene Read( byte[] data )
+	public static SourceScene Read( byte[] data ) => BuildScene( ReadElements( data )[0] );
+
+	/// <summary>Every element of the file; the first is its root.</summary>
+	internal static List<DmxElement> ReadElements( byte[] data )
 	{
 		var headerEnd = System.Array.IndexOf( data, (byte)'\n' );
 		if ( headerEnd < 0 )
@@ -53,7 +56,7 @@ internal static class DmxSceneReader
 		if ( elements.Count == 0 )
 			throw new InvalidDataException( "The DMX file holds no elements." );
 
-		return BuildScene( elements[0] );
+		return elements;
 	}
 
 	// ------------------------------------------------------------------ binary

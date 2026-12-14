@@ -589,7 +589,7 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 
 	private async void ImportSkeleton()
 	{
-		if ( await PickSourceFiles( "Mesh Files|dmx;fbx", multiple: false ) is not { Count: > 0 } files )
+		if ( await PickSourceFiles( "Mesh Files|dmx;fbx;blend", multiple: false ) is not { Count: > 0 } files )
 			return;
 
 		ModelDocWizards.ImportSkeleton( _presenter, files[0], SetStatus );
@@ -597,7 +597,7 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 
 	private async void AddBreakPieces()
 	{
-		if ( await PickSourceFiles( "Mesh Files|dmx;fbx", multiple: true ) is not { Count: > 0 } files )
+		if ( await PickSourceFiles( "Mesh Files|dmx;fbx;blend", multiple: true ) is not { Count: > 0 } files )
 			return;
 
 		ModelDocWizards.AddBreakPiecesFromMesh( _presenter, files, SetStatus );
@@ -633,7 +633,7 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 
 	private async void ImportModel()
 	{
-		if ( await _window.PickOpenFile( ProjectRoot, "Mesh Files|dmx;fbx;obj;vox" ) is not { } file )
+		if ( await _window.PickOpenFile( ProjectRoot, "Mesh Files|dmx;fbx;obj;vox;blend" ) is not { } file )
 			return;
 
 		CreateModelFromMesh( file );
@@ -664,6 +664,15 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 
 		try
 		{
+			if ( BlendImporter.IsBlendFile( sourcePath ) )
+			{
+				// The compiler can't read a Blender file, so the model is made from its converted copy
+				var import = BlendImporter.CreateModel( sourcePath, destinationPath );
+				OpenFile( destinationPath );
+				SetStatus( BlendStatus( $"Created '{destinationPath}' from '{path}'", import ) );
+				return;
+			}
+
 			var meshNames = EditorUtility.GetSourceMeshNames( path );
 			var document = ModelDocDocument.CreateEmpty();
 			ModelDocEditorOperations.InitFromMesh( document, path, meshNames );
@@ -721,12 +730,39 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 
 	private List<string> ResolveSourcePaths( IEnumerable<string> files )
 	{
-		var paths = files.Select( EditorUtility.GetModelDocSourcePath ).ToList();
+		var paths = files.Select( ResolveSourcePath ).ToList();
 		if ( !paths.Contains( null ) )
 			return paths;
 
-		SetStatus( "Choose source files inside a mounted Assets folder." );
+		if ( !files.Any( BlendImporter.IsBlendFile ) )
+			SetStatus( "Choose source files inside a mounted Assets folder." );
+
 		return null;
+	}
+
+	// A Blender file stands for the mesh file it's converted to
+	private string ResolveSourcePath( string file )
+	{
+		if ( !BlendImporter.IsBlendFile( file ) )
+			return EditorUtility.GetModelDocSourcePath( file );
+
+		try
+		{
+			var import = BlendImporter.Import( file );
+			SetStatus( BlendStatus( $"Imported '{Path.GetFileName( file )}'", import ) );
+			return import.Model;
+		}
+		catch ( Exception e )
+		{
+			SetStatus( $"Couldn't import '{Path.GetFileName( file )}': {e.Message}" );
+			return null;
+		}
+	}
+
+	private static string BlendStatus( string what, BlendImporter.Result import )
+	{
+		var status = $"{what}: {import.MeshCount} meshes, {import.BoneCount} bones, {import.MorphCount} shape keys, {import.Animations.Count} animations, {import.Materials.Count} materials.";
+		return import.Warnings.Count == 0 ? status : $"{status} {import.Warnings.Count} warnings in the console.";
 	}
 
 	private void SetStatus( string message ) => _statusBar?.ShowMessage( message );
@@ -1045,7 +1081,7 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 			return;
 		}
 
-		var paths = await PickSourceFiles( "Meshes|dmx;fbx;obj;vox", multiple: true );
+		var paths = await PickSourceFiles( "Meshes|dmx;fbx;obj;vox;blend", multiple: true );
 		if ( paths is null || _presenter.Document is null )
 			return;
 
@@ -1091,7 +1127,7 @@ public sealed class ModelDocWindow : Panel, IAssetEditor, AssetSystem.IEventList
 	}
 
 	private static bool IsSupportedModelDocDrop( string path ) =>
-		Path.GetExtension( path ).ToLowerInvariant() is ".dmx" or ".fbx" or ".obj" or ".vox" || ModelDocPresenter.IsSourceFile( path );
+		Path.GetExtension( path ).ToLowerInvariant() is ".dmx" or ".fbx" or ".obj" or ".vox" or ".blend" || ModelDocPresenter.IsSourceFile( path );
 
 	private void RefreshUi()
 	{
