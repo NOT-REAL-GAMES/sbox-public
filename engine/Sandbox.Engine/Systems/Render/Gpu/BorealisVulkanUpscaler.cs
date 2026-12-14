@@ -6,7 +6,8 @@ namespace Sandbox;
 /// <summary>
 /// Upscales scene colour and depth to display resolution before post processing. FSR3 and DLSS use jitter and motion
 /// vectors. KRU is KRU 27's spatial upscaler. Without an upscaler, <c>r_supersample</c> over one draws the scene larger than
-/// the display and brings it down through TENT's 2x2 tent.
+/// the display and brings it down through TENT's 2x2 tent. With KRU it makes KRU upscale past the display, and TENT brings
+/// KRU's output down.
 /// </summary>
 internal sealed class BorealisVulkanUpscaler : IDisposable
 {
@@ -17,7 +18,7 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	/// The scene drawn this many times the display's size each way and resolved down through TENT's tent, when no upscaler
 	/// is selected. One draws at the display size; TENT covers up to three.
 	/// </summary>
-	[ConVar( "r_supersample", Saved = true, Min = 1, Max = 3, Help = "Supersample the scene by this much each way and resolve it with TENT's tent filter (1 = off, 1-3). Only without an upscaler." )]
+	[ConVar( "r_supersample", Saved = true, Min = 1, Max = 3, Help = "Supersample the scene by this much each way and resolve it with TENT's tent filter (1 = off, 1-3). Without an upscaler, or after KRU (r_upscaling 5): KRU then upscales to this much over the display and TENT brings it down." )]
 	internal static float Supersample { get; set; } = 1.0f;
 
 	/// <summary>
@@ -99,7 +100,7 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 
 	static (Mode Mode, float Scale) ReadSettings()
 	{
-		// r_upscaling selects up to KRU; TENT follows from r_supersample alone
+		// r_upscaling selects up to KRU; TENT follows from r_supersample, alone or after KRU
 		var mode = (Mode)Math.Clamp( ConVarSystem.GetInt( "r_upscaling", 0, true ), 0, (int)Mode.Kru );
 		if ( mode == Mode.Stretch ) mode = Mode.Off;
 
@@ -151,6 +152,15 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	/// <summary>The size it's upscaled to.</summary>
 	public Vector2Int DisplaySize { get; private set; }
 
+	/// <summary>
+	/// The size KRU upscales to: the display's, or r_supersample times it when TENT follows KRU and brings its output down
+	/// to the display (<see cref="KruTent"/>).
+	/// </summary>
+	public Vector2Int KruSize { get; private set; }
+
+	/// <summary>Whether TENT resolves KRU's supersampled output to the display this frame.</summary>
+	public bool KruTent => Active == Mode.Kru && KruSize != DisplaySize;
+
 	/// <summary>Whether a temporal upscaler (FSR3, DLSS) runs this frame: the frame is jittered.</summary>
 	public bool IsTemporal => temporal is not null && Active is Mode.Fsr3 or Mode.Dlss;
 
@@ -196,7 +206,7 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	ComputeShader easu, rcas, kru, tent;
 	RenderAttributes easuAttributes, rcasAttributes, depthAttributes, tentAttributes;
 	RenderAttributes[] kruAttributes;
-	Texture kruImage, kruError, kruLevels, kruWarp, kruRes, kruTrust;
+	Texture kruImage, kruError, kruLevels, kruWarp, kruRes, kruTrust, kruOut;
 
 	// Ping-ponged each KRU frame: this frame's output and motion are the next one's history and last motion
 	readonly Texture[] kruHistory = new Texture[2], kruMotion = new Texture[2];
@@ -223,8 +233,10 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			sharpness = mode == Mode.Fsr1 ? 0.25f : 0;
 		}
 
-		// KRU at the display size has nothing to do
-		if ( mode == Mode.Kru && scale >= 1.0f ) mode = Mode.Off;
+		// With r_supersample over one KRU upscales past the display and TENT brings it down; otherwise KRU at the display
+		// size has nothing to do
+		var tentAfterKru = mode == Mode.Kru ? Math.Clamp( Supersample, 1.0f, 3.0f ) : 1.0f;
+		if ( mode == Mode.Kru && scale >= 1.0f && tentAfterKru <= 1.0f ) mode = Mode.Off;
 
 		// A camera that asks for no anti-aliasing gets KRU's spatial path alone
 		kruTemporalAllowed = temporalAllowed;
@@ -262,6 +274,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		}
 
 		RenderSize = render;
+		KruSize = tentAfterKru > 1.0f
+			? new Vector2Int( Math.Max( 1, (int)(tentAfterKru * display.x) ), Math.Max( 1, (int)(tentAfterKru * display.y) ) )
+			: display;
 		if ( temporal is not null )
 		{
 			// Native's global mip bias, while a temporal upscaler runs: it lapses once none asks
@@ -274,8 +289,9 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 
 		if ( KruJitters )
 		{
-			// A Halton sequence over the pixel, longer the more display pixels a source pixel covers (as FSR's is)
-			var phases = Math.Max( 8, (int)MathF.Ceiling( 8.0f / (scale * scale) ) );
+			// A Halton sequence over the pixel, longer the more output pixels a source pixel covers (as FSR's is)
+			var outputScale = scale / tentAfterKru;
+			var phases = Math.Max( 8, (int)MathF.Ceiling( 8.0f / (outputScale * outputScale) ) );
 			kruJitterIndex = kruJitterIndex % phases + 1;
 			Jitter = new Vector2( Halton( kruJitterIndex, 2 ) - 0.5f, Halton( kruJitterIndex, 3 ) - 0.5f );
 
@@ -401,16 +417,24 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 
 		if ( Active == Mode.Kru )
 		{
-			kruImage = Target( kruImage, DisplaySize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU image" );
+			kruImage = Target( kruImage, KruSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU image" );
 			kruError = Target( kruError, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU error" );
 			kruLevels = Target( kruLevels, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU levels" );
 			kruRes = Target( kruRes, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU residual" );
 			kruTrust = Target( kruTrust, RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU trust" );
-			kruWarp = Target( kruWarp, DisplaySize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU warp" );
+			kruWarp = Target( kruWarp, KruSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU warp" );
+
+			// KRU's own output when TENT follows it, at the supersampled size
+			if ( KruTent ) kruOut = Target( kruOut, KruSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU supersampled" );
+			else
+			{
+				kruOut?.Dispose();
+				kruOut = null;
+			}
 			for ( var i = 0; i < 2; i++ )
 			{
 				// A history or motion made again holds nothing of the last frame
-				var history = Target( kruHistory[i], DisplaySize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU history" );
+				var history = Target( kruHistory[i], KruSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU history" );
 				var motion = Target( kruMotion[i], RenderSize, ImageFormat.RGBA16161616F, "Borealis.Vulkan KRU motion" );
 				if ( history != kruHistory[i] || motion != kruMotion[i] ) kruHistoryValid = false;
 				(kruHistory[i], kruMotion[i]) = (history, motion);
@@ -429,7 +453,7 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			}
 		}
 
-		if ( Active == Mode.Tent )
+		if ( Active == Mode.Tent || KruTent )
 		{
 			tent ??= new ComputeShader( "shaders/passes/frame/tent_resolve_cs.shader" );
 			tentAttributes ??= RenderAttributes.CreateManaged();
@@ -540,8 +564,13 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 				Fsr1( color, renderViewport, displayViewport );
 				break;
 
+			case Mode.Kru when KruTent:
+				Kru( color, renderViewport, KruSize, kruOut, upscaledConstants.ToneMapScalarLinear );
+				Tent( kruOut, new Rect( 0, 0, KruSize.x, KruSize.y ), displayViewport );
+				break;
+
 			case Mode.Kru:
-				Kru( color, renderViewport, displayViewport, upscaledConstants.ToneMapScalarLinear );
+				Kru( color, renderViewport, new Vector2Int( (int)displayViewport.Width, (int)displayViewport.Height ), output, upscaledConstants.ToneMapScalarLinear );
 				break;
 
 			case Mode.Tent:
@@ -609,16 +638,16 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 	/// <summary>
 	/// KRU 27's upscaler (kru_spatial_cs): its live spatial path, a limited plane, a diffusion and two corrections that put
 	/// back what each source pixel lost over its exact area; and with history, its fixed-grid temporal path, the last output
-	/// reprojected, brought into line with this frame's source and blended in as far as the two agree.
+	/// reprojected, brought into line with this frame's source and blended in as far as the two agree. It upscales into
+	/// <paramref name="target"/>, <paramref name="full"/> in size: the output, or TENT's source when TENT follows.
 	/// </summary>
-	void Kru( Texture color, Rect renderViewport, Rect displayViewport, float exposure )
+	void Kru( Texture color, Rect renderViewport, Vector2Int full, Texture target, float exposure )
 	{
 		var lowSize = new Vector2( renderViewport.Width, renderViewport.Height );
-		var fullSize = new Vector2( displayViewport.Width, displayViewport.Height );
-		if ( lowSize.x < 1 || lowSize.y < 1 || fullSize.x < 1 || fullSize.y < 1 ) return;
+		var fullSize = new Vector2( full.x, full.y );
+		if ( lowSize.x < 1 || lowSize.y < 1 || full.x < 1 || full.y < 1 || target is null ) return;
 
 		var low = new Vector2Int( (int)lowSize.x, (int)lowSize.y );
-		var full = new Vector2Int( (int)fullSize.x, (int)fullSize.y );
 		var current = kruParity;
 		var last = 1 - current;
 		var history = kruMotionReady && kruHistoryValid && !resetHistory;
@@ -669,13 +698,13 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 			}
 		}
 
-		// Two display-size images: A is kruImage, and B borrows the output until the last pass writes it from A
+		// Two output-size images: A is kruImage, and B borrows the target until the last pass writes it from A
 		Pass( KruPlane, kruImage, full );
-		Pass( KruDiffuse, output, full, image: kruImage );
-		Pass( KruResidual, kruError, low, image: output );
-		Pass( KruCorrect, kruImage, full, image: output, error: kruError );
+		Pass( KruDiffuse, target, full, image: kruImage );
+		Pass( KruResidual, kruError, low, image: target );
+		Pass( KruCorrect, kruImage, full, image: target, error: kruError );
 		Pass( KruResidual, kruError, low, image: kruImage );
-		Pass( history ? KruResolve : KruLift, output, full, image: kruImage, error: kruError );
+		Pass( history ? KruResolve : KruLift, target, full, image: kruImage, error: kruError );
 
 		// The output is the next frame's history only if it has motion to reproject it with
 		kruHistoryValid = kruMotionReady;
@@ -740,6 +769,7 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		kruWarp?.Dispose();
 		kruRes?.Dispose();
 		kruTrust?.Dispose();
+		kruOut?.Dispose();
 		for ( var i = 0; i < 2; i++ )
 		{
 			kruMotionTarget[i]?.Dispose();
@@ -753,6 +783,6 @@ internal sealed class BorealisVulkanUpscaler : IDisposable
 		motionVectors?.Dispose();
 		temporalDepth?.Dispose();
 		depthTarget = motionTarget = temporalDepthTarget = null;
-		output = intermediate = kruImage = kruError = kruLevels = kruWarp = kruRes = kruTrust = depth = motionVectors = temporalDepth = null;
+		output = intermediate = kruImage = kruError = kruLevels = kruWarp = kruRes = kruTrust = kruOut = depth = motionVectors = temporalDepth = null;
 	}
 }
