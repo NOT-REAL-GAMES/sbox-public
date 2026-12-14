@@ -246,15 +246,29 @@ internal sealed class ModelDocRemapsControl : BaseControl
 		} );
 	}
 
-	private static List<string> KnownSources( ModelDocDocument document ) =>
-		[.. (document?.RootNode.SelfAndDescendants() ?? [])
+	// The materials the model's mesh files use, plus any already remapped elsewhere in the document
+	private static List<string> KnownSources( ModelDocDocument document )
+	{
+		var nodes = document?.RootNode.SelfAndDescendants().ToList() ?? [];
+
+		var fromFiles = nodes
+			.Where( x => x.ClassName.Contains( "MeshFile", StringComparison.Ordinal ) || x.ClassName.Contains( "HullFile", StringComparison.Ordinal ) )
+			.Select( x => ModelDocKv3Read.String( x, "filename" ) )
+			.Where( x => x.Length > 0 )
+			.Distinct( StringComparer.OrdinalIgnoreCase )
+			.SelectMany( EditorUtility.GetSourceMaterials );
+
+		var fromRemaps = nodes
 			.Select( x => x.TryGetMember( "remaps", out var value ) ? value as Kv3ArrayValue : null )
 			.Where( x => x is not null )
 			.SelectMany( x => x.Values.OfType<Kv3ObjectValue>() )
-			.Select( x => Read( x, "from" ) )
+			.Select( x => Read( x, "from" ) );
+
+		return [.. fromFiles.Concat( fromRemaps )
 			.Where( x => x.Length > 0 )
 			.Distinct( StringComparer.OrdinalIgnoreCase )
 			.OrderBy( ShortName, StringComparer.OrdinalIgnoreCase )];
+	}
 
 	private static ModelDocKv3MemberInfo DescribeSource( List<string> known ) => new(
 		"Material in Model",

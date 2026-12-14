@@ -73,6 +73,13 @@ public static partial class EditorUtility
 		return strings;
 	}
 
+	/// <summary>
+	/// The material slots a source mesh file uses, named the way material remaps name them ("metal.vmat").
+	/// Read in managed code on every platform; the native service has no per-file query for them.
+	/// </summary>
+	public static IReadOnlyList<string> GetSourceMaterials( string filename ) =>
+		string.IsNullOrWhiteSpace( filename ) ? [] : ReadSourceScene( filename )?.Materials.ToList() ?? [];
+
 	public static IReadOnlyList<string> GetSourceMeshNames( string filename )
 	{
 		if ( string.IsNullOrWhiteSpace( filename ) )
