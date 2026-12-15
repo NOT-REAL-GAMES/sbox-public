@@ -16,6 +16,7 @@ public static class PlatformMenu
 	/// </summary>
 	public static void Reset()
 	{
+		SelectionSource = null;
 		CurrentId = 0;
 		Current = null;
 		Details = null;
@@ -160,6 +161,9 @@ public static class PlatformMenu
 	// Remembered by Workshop id - or a local project, such as the bundled Sandbox, by its ident
 	//
 
+	// Only fixed categories leave the menu. The remembered choice need not have been played.
+	internal static string SelectionSource { get; private set; }
+
 	const string GameCookie = "platform.game";
 	const string LocalGameCookie = "platform.game.local";
 	const string RecentCookie = "platform.recent";
@@ -250,6 +254,7 @@ public static class PlatformMenu
 	/// Something's being switched - the blur's up, or on its way
 	/// </summary>
 	public static bool IsSwitching { get; private set; }
+	internal static RealTimeSince TimeSinceSwitchStarted { get; private set; }
 
 	/// <summary>
 	/// The switch is going from a game's own scene - it's faded right out before it's torn down, so it doesn't cut
@@ -282,19 +287,19 @@ public static class PlatformMenu
 			// A local project, or a game by its ident - on the command line
 			if ( startup?.EndsWith( ".sbproj", StringComparison.OrdinalIgnoreCase ) == true )
 			{
-				if ( await MenuUtility.AddLocalGame( startup ) is { } local ) await Switch( local );
+				if ( await MenuUtility.AddLocalGame( startup ) is { } local ) await Switch( local, "local" );
 				return;
 			}
 
 			if ( !string.IsNullOrWhiteSpace( startup ) )
 			{
-				if ( await Package.FetchAsync( startup, false ) is { } given ) await Switch( given );
+				if ( await Package.FetchAsync( startup, false ) is { } given ) await Switch( given, "external" );
 				return;
 			}
 
 			if ( RememberedLocal() is { } rememberedLocal )
 			{
-				await Switch( rememberedLocal );
+				await Switch( rememberedLocal, "previous" );
 				return;
 			}
 
@@ -302,7 +307,7 @@ public static class PlatformMenu
 			var remembered = Game.Cookies.Get<ulong>( GameCookie, 0 );
 			if ( remembered != 0 && remembered != 3832911306 )
 			{
-				await Switch( remembered );
+				await Switch( remembered, "previous" );
 			}
 			else
 			{
@@ -440,7 +445,7 @@ public static class PlatformMenu
 			return;
 		}
 
-		await Switch( package );
+		await Switch( package, "default" );
 	}
 
 	/// <summary>
@@ -461,24 +466,26 @@ public static class PlatformMenu
 	/// <summary>
 	/// Onto a local project - or a game by its package, which goes by its Workshop id if it has one
 	/// </summary>
-	static async Task Switch( Package package )
+	static async Task Switch( Package package, string source = null )
 	{
 		if ( package is null ) return;
+		SelectionSource = source;
+		CurrentId = 0;
+		Details = null;
+		PackageFailed = false;
+		Current = package;
 		package = await Package.FetchAsync( package.FullIdent, false ) ?? package;
 
 		if ( package.IsRemote )
 		{
 			if ( await MenuUtility.GetWorkshopIdAsync( package ) is var id and not 0 )
 			{
-				await Switch( id );
+				await Switch( id, source );
 				return;
 			}
 		}
 
-		CurrentId = 0;
 		Current = package;
-		Details = null;
-		PackageFailed = false;
 
 		Remember( package );
 
@@ -498,8 +505,9 @@ public static class PlatformMenu
 	/// its package comes alongside (<see cref="SideloadAsync"/>). Only a game with its own menu scene waits on that,
 	/// to load it.
 	/// </summary>
-	static async Task Switch( ulong id )
+	static async Task Switch( ulong id, string source = null )
 	{
+		SelectionSource = source;
 		CurrentId = id;
 		Current = null;
 		Details = null;
@@ -514,7 +522,7 @@ public static class PlatformMenu
 		// Workshop selections still use the installed game's presentation and launch settings.
 		if ( Package.TryGetCached( details?.KeyValues.GetValueOrDefault( "package" ), out var local ) && local is { IsRemote: false } )
 		{
-			await Switch( local );
+			await Switch( local, source );
 			return;
 		}
 
@@ -603,6 +611,7 @@ public static class PlatformMenu
 		// A notice stays up, such as why a join at launch failed
 		ModalSystem.Instance?.CloseAll( false, keepNotice: true );
 
+		Discovery.Launching( package, "front", SelectionSource );
 		if ( await MenuUtility.OpenGameMenu( package.FullIdent ) )
 		{
 			await WaitUntil( () => !LoadingScreen.IsVisible );
@@ -673,6 +682,7 @@ public static class PlatformMenu
 	static async void Run( Func<Task> work )
 	{
 		if ( IsSwitching ) return;
+		TimeSinceSwitchStarted = 0;
 		IsSwitching = true;
 		IsCovering = Game.InGame;
 

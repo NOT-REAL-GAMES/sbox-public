@@ -47,12 +47,24 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 	private const string NotTimingTests = "TestCategory!=Timing";
 
 	/// <summary>
-	/// The Integration tests that compile whole addons (~20s together) or export a standalone game
-	/// (~20s, master only). They run in their own process alongside the rest. Each process boots its
-	/// own engine (~10s).
+	/// Each Integration host boots an engine and runs serially. Keep the script-heavy projects
+	/// together and run resource tests alongside the exports. Derive the remainder from both
+	/// lists so new namespaces still run. Allocation tests always have their own host.
 	/// </summary>
-	private const string IntegrationCompileTests = "FullyQualifiedName~ShaderGraphTests.|FullyQualifiedName~AddonTests.BuiltInTest.|FullyQualifiedName~StandaloneTests.";
-	private const string IntegrationOtherTests = "FullyQualifiedName!~ShaderGraphTests.&FullyQualifiedName!~AddonTests.BuiltInTest.&FullyQualifiedName!~StandaloneTests.";
+	private static readonly string[] IntegrationScripts = ["ScriptingTests.", "ProjectTests.", "PackageTests."];
+	private static readonly string[] IntegrationContent =
+	[
+		"ResourceTests.", "FilesystemTests.", "MountingTests.", "NavigationTests.",
+		"ShaderGraphTests.", "ActionGraphTests.", "AddonTests.BuiltInTest.", "StandaloneTests."
+	];
+
+	private static string IntegrationFilter( string[] include = null )
+	{
+		if ( include is null )
+			return string.Join( '&', IntegrationScripts.Concat( IntegrationContent ).Select( x => $"FullyQualifiedName!~{x}" ).Append( NotAllocationTests ) );
+
+		return $"({string.Join( '|', include.Select( x => $"FullyQualifiedName~{x}" ) )})&{NotAllocationTests}";
+	}
 
 	/// <summary>
 	/// Borealis.Vulkan.Test on Lavapipe, split so no part takes much longer than the others: the GPU-driven tests (they share
@@ -66,8 +78,8 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 		$"({string.Join( '|', letters.Select( x => $"FullyQualifiedName~BorealisVulkanTests.{x}" ) )})&FullyQualifiedName!~BorealisVulkanTests.GpuDrivenTests.";
 
 	/// <summary>
-	/// The test projects. They run at the same time, so the whole run takes as long as the slowest one
-	/// (Sandbox.Test.Integration, which is split in two, plus its allocation tests), then those that run alone (a few seconds). Sandbox.Test.Unit, Sandbox.Test.Text, Sandbox.Test.Navigation and Borealis.Test run with
+	/// The projects run together, followed by the tests that run alone.
+	/// Sandbox.Test.Unit, Sandbox.Test.Text, Sandbox.Test.Navigation and Borealis.Test run with
 	/// FACEPUNCH_ENGINE removed from their environment: those tiers must work without a built native engine, so a test
 	/// that sneaks in a native dependency fails here rather than on someone's bare checkout. Borealis.Test references
 	/// nothing of the engine at all, so Borealis needing an engine type again fails its build.
@@ -75,8 +87,9 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 	/// </summary>
 	private static readonly TestProject[] Projects =
 	[
-		new( "Sandbox.Test.Integration", NeedsEngine: true, Shard: "most", ShardFilter: $"{IntegrationOtherTests}&{NotAllocationTests}" ),
-		new( "Sandbox.Test.Integration", NeedsEngine: true, Shard: "compiles and exports", ShardFilter: IntegrationCompileTests ),
+		new( "Sandbox.Test.Integration", NeedsEngine: true, Shard: "other", ShardFilter: IntegrationFilter() ),
+		new( "Sandbox.Test.Integration", NeedsEngine: true, Shard: "scripts and projects", ShardFilter: IntegrationFilter( IntegrationScripts ) ),
+		new( "Sandbox.Test.Integration", NeedsEngine: true, Shard: "resources and exports", ShardFilter: IntegrationFilter( IntegrationContent ) ),
 		new( "Sandbox.Test.Integration", NeedsEngine: true, Shard: "allocations", ShardFilter: AllocationTests, Isolated: true ),
 		new( "Sandbox.Test.Unit", NeedsEngine: false, ShardFilter: NotAllocationTests ),
 		new( "Sandbox.Test.Unit", NeedsEngine: false, Shard: "allocations", ShardFilter: AllocationTests, Isolated: true ),
@@ -137,6 +150,17 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 
 			string icd = null;
 			if ( lavapipe && (icd = LavapipeIcd( rootDir )) is null ) return ExitCode.Failure;
+
+			// Shards share their project's outputs, and different projects share references. Build before starting
+			// any test hosts: concurrent dotnet test builds race over reference assemblies, deps files and loaded DLLs.
+			if ( !noBuild )
+			{
+				foreach ( var path in projects.Select( x => x.TestPath ).Distinct() )
+				{
+					if ( !Utility.RunDotnetCommand( engineDir, $"build \"{path}\" -c Release" ) )
+						return ExitCode.Failure;
+				}
+			}
 
 			var together = projects.Where( x => !x.Alone ).ToArray();
 			Log.Info( $"Running {together.Length} test processes at the same time{(lavapipe ? $", Borealis.Vulkan.Test's on Lavapipe ({icd})" : "")}, then {projects.Length - together.Length} alone..." );
@@ -205,9 +229,7 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 	/// </summary>
 	private TestResult RunTestProject( TestProject project, string engineDir, string gameDir, string lavapipeIcd )
 	{
-		// --no-build: BuildManaged already compiled all projects in Sandbox-Engine.slnx (including test projects),
-		// and build-addons compiled the addon solution.
-		var noBuildFlag = noBuild ? " --no-build" : string.Empty;
+		// The build phase above, or the caller's build, has finished before any hosts start.
 		var filters = new[] { filter, project.ShardFilter }.Where( x => !string.IsNullOrEmpty( x ) ).Select( x => $"({x})" ).ToArray();
 		var filterFlag = filters.Length == 0 ? string.Empty : $" --filter \"{string.Join( "&", filters )}\"";
 		// MSBuild otherwise tests a solution's projects in parallel
@@ -223,7 +245,7 @@ internal partial class Test( bool noBuild = true, string filter = null, bool lav
 		// A results file too: the console counts inconclusive tests as skipped, and only the results say which they were
 		var trx = Path.Combine( engineDir, "TestResults", "sboxbuild", $"{Regex.Replace( project.DisplayName, "[^A-Za-z0-9.]+", "-" ).Trim( '-' )}.trx" );
 		if ( File.Exists( trx ) ) File.Delete( trx );
-		var testArgs = $"test \"{project.TestPath}\" --logger \"console;verbosity=normal;consoleLoggerParameters=ErrorsOnly\" --logger \"trx;LogFileName={trx}\" -c Release{noBuildFlag}{sequentialFlag}{filterFlag}{hangFlag}{runSettings}";
+		var testArgs = $"test \"{project.TestPath}\" --logger \"console;verbosity=normal;consoleLoggerParameters=ErrorsOnly\" --logger \"trx;LogFileName={trx}\" -c Release --no-build{sequentialFlag}{filterFlag}{hangFlag}{runSettings}";
 
 		var output = new List<string>();
 		var failedTests = new List<string>();

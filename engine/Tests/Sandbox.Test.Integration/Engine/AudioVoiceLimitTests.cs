@@ -527,44 +527,75 @@ public unsafe class AudioVoiceLimitTests
 		Assert.AreEqual( 0, meter.Result().Clicks );
 	}
 
-	/// <summary>
-	/// Mix thread time per buffer with the simulation's effects (occlusion filter, reverb send, binaural) for voices in the
-	/// budget, and voices past it that are only sampled. The device has 4 buffers of lead (~43 ms) before it starves.
-	/// </summary>
-	[TestMethod, TestCategory( "Slow" )]
-	public void MixTimeAtAndPastTheLimit()
+	static SoundFile LoadOpus( string name, out HResourceManifest manifest )
 	{
-		var loop = Sine( "voicelimit_cost.vsnd", 220, 1, true );
-		RequireMixing( loop );
-
-		var budgetUs = BufferSeconds * 1e6;
-		foreach ( var (maxVoices, voices) in new[] { (64, 64), (64, 1000), (128, 128), (256, 256) } )
+		manifest = NativeEngine.g_pResourceSystem.LoadResourceInManifest( name );
+		var timer = Stopwatch.StartNew();
+		while ( !NativeEngine.g_pResourceSystem.IsManifestLoaded( manifest ) )
 		{
-			using var rig = new Rig( maxVoices );
-			for ( int i = 0; i < voices; i++ )
+			Assert.IsTrue( timer.Elapsed.TotalSeconds < 10, name );
+			NativeEngine.g_pResourceSystem.UpdateSimple();
+			System.Threading.Thread.Sleep( 1 );
+		}
+
+		var file = SoundFile.Load( name );
+		RequireMixing( file );
+		file.Preload();
+		// Hold a reference while the native sound update delivers the async sample data.
+		using var prime = new AudioSampler( file.native.CreateMixer() );
+		while ( !prime.IsReadyToMix )
+		{
+			Assert.IsTrue( timer.Elapsed.TotalSeconds < 10, name );
+			g_pSoundSystem.Update( false );
+			System.Threading.Thread.Sleep( 1 );
+		}
+		Assert.AreEqual( SoundFormat.Opus, file.Format );
+		return file;
+	}
+
+	[TestMethod]
+	public void UnheardOpusTracksPlayback()
+	{
+		const string name = "sounds/water/enter_small_01.vsnd";
+		if ( !File.Exists( Path.Combine( TestAppSystem.GameFolder(), "core", name + "_c" ) ) )
+			Missing.Content( $"Missing compiled sound {name}" );
+
+		HResourceManifest manifest = default;
+		try
+		{
+			var file = LoadOpus( name, out manifest );
+			using var reference = new AudioSampler( file.native.CreateMixer() );
+			using var sampled = new AudioSampler( file.native.CreateMixer() );
+			for ( int i = 0; i < 250; i++ )
 			{
-				var h = rig.Play( loop, i, 150 + i % 40 * 25 );
-				h.OcclusionEnabled = true;
+				var pitch = i % 2 == 0 ? 1.21f : 0.83f;
+				var audible = i is >= 24 and < 37 or >= 66 and < 80;
+				if ( i == 52 )
+					sampled.SamplePosition = reference.SamplePosition = 17000;
+
+				Assert.AreEqual( reference.Sample( pitch ), sampled.Sample( pitch, audible ), $"Buffer {i}" );
+				Assert.AreEqual( reference.ShouldContinueMixing, sampled.ShouldContinueMixing );
+				if ( audible )
+				{
+					// Opus seeks use a bounded preroll, so compare alignment rather than exact PCM.
+					var expected = reference.GetLastReadSamples().Get( 0 ).Buffer;
+					var actual = sampled.GetLastReadSamples().Get( 0 ).Buffer;
+					double dot = 0, energy = 0, other = 0;
+					for ( int j = 0; j < actual.Length; j++ )
+					{
+						dot += actual[j] * expected[j];
+						energy += actual[j] * actual[j];
+						other += expected[j] * expected[j];
+					}
+					Assert.IsTrue( dot > 0.95 * Math.Sqrt( energy * other ), $"Buffer {i}" );
+				}
+				if ( !reference.ShouldContinueMixing ) break;
 			}
-
-			for ( int i = 0; i < 50; i++ ) rig.Step();
-
-			double total = 0, worst = 0, build = 0;
-			const int buffers = 300;
-			for ( int i = 0; i < buffers; i++ )
-			{
-				long b = Stopwatch.GetTimestamp();
-				MixingThread.UpdateGlobals();
-				build += Stopwatch.GetElapsedTime( b ).TotalMicroseconds;
-
-				long start = Stopwatch.GetTimestamp();
-				MixingThread.MixOneBuffer();
-				var us = Stopwatch.GetElapsedTime( start ).TotalMicroseconds;
-				total += us;
-				worst = Math.Max( worst, us );
-			}
-
-			Console.WriteLine( $"limit {maxVoices,3}, {voices,4} voices: mix {total / buffers,6:F0} us avg, {worst,6:F0} us worst of {budgetUs:F0} us; snapshot {build / buffers,5:F0} us" );
+			Assert.IsFalse( sampled.ShouldContinueMixing );
+		}
+		finally
+		{
+			NativeEngine.g_pResourceSystem.DestroyResourceManifest( manifest );
 		}
 	}
 }

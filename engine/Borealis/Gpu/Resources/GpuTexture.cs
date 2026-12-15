@@ -87,6 +87,12 @@ public static class TextureFormats
 	/// </summary>
 	public static bool IsFloat( this TextureFormat format ) => format is TextureFormat.RGBA16161616F or TextureFormat.RGBA32323232F
 		or TextureFormat.RGB323232F or TextureFormat.RG1616F or TextureFormat.RG3232F or TextureFormat.R16F or TextureFormat.R32F;
+
+	/// <summary>
+	/// Four-channel float colour, as a scene's HDR targets are: multisampled, its resolve weights each sample by its tonemapped
+	/// brightness (<see cref="GpuContext.Resolve"/>).
+	/// </summary>
+	public static bool IsHdrColor( this TextureFormat format ) => format is TextureFormat.RGBA16161616F or TextureFormat.RGBA32323232F;
 }
 
 /// <summary>
@@ -205,6 +211,9 @@ public abstract class GpuTexture : IDisposable
 
 	/// <summary>Whether the texture exists on the GPU.</summary>
 	public abstract bool IsValid { get; }
+
+	/// <summary>A deferred capture will transition this texture for sampling before its parent's draws submit.</summary>
+	internal bool PendingShaderRead;
 
 	/// <summary>Its bindless index through its linear 2D view.</summary>
 	public abstract int BindlessIndex { get; }

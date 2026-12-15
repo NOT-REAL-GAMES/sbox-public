@@ -225,12 +225,16 @@ internal abstract class GpuContext : IDisposable
 	/// <summary>The final colour target and whether it's written through an sRGB view.</summary>
 	public abstract GpuTexture OutputColor( in RenderOutput output, out bool srgbWrite );
 
-	/// <summary>Resolve bound MSAA colour into <see cref="ViewTarget.Resolved"/>.</summary>
+	/// <summary>
+	/// Resolve bound MSAA colour into <see cref="ViewTarget.Resolved"/>. HDR colour weights each sample by its tonemapped
+	/// brightness at the bound view constants' exposure (Karis); other colour is averaged.
+	/// </summary>
 	public abstract void Resolve( in RenderOutput output );
 
 	/// <summary>
 	/// Resolve a multisampled texture output's scratch into the texture over <paramref name="viewport"/>, the view's: the rest
-	/// of the texture keeps what it holds, as a single-sampled output's copy leaves it (<see cref="CopyToOutput"/>).
+	/// of the texture keeps what it holds, as a single-sampled output's copy leaves it (<see cref="CopyToOutput"/>). The scratch
+	/// holds what draws after post processing, already tonemapped, so its samples are averaged.
 	/// </summary>
 	public abstract void ResolveScratch( in RenderOutput output, RectInt viewport );
 
@@ -418,6 +422,18 @@ internal abstract class GpuContext : IDisposable
 		/// </summary>
 		public bool NoOcclusion;
 
+		/// <summary>
+		/// Its meshes fade out with distance and are culled past its end, in every view (<see cref="InstancedMeshObject.Fade"/>):
+		/// those of its draws whose material dithers LOD cross-fades dither it, the rest draw until halfway.
+		/// </summary>
+		public DistanceFade Fade;
+
+		/// <summary>
+		/// Whether the GPU fades them: the fade takes the header's last two switch distances, so a model that uses
+		/// switch index 6 or 7 doesn't fade.
+		/// </summary>
+		public bool FadesByDistance => Fade.Fades && SwitchDistances.Length <= MaxSwitchDistances - 2;
+
 		public int Count => Slots.Length;
 
 		public ResidentMeshes( RenderMesh mesh, Vector3[] centers, Vector3[] extents, int[] slots, float[] lodScales, ShaderParameters[] lightmaps = null, ShaderParameters[] probes = null, uint[] moved = null )
@@ -558,7 +574,8 @@ internal abstract class GpuContext : IDisposable
 		/// <summary>
 		/// For <see cref="ResidentMeshes"/>: whether they skip the size test (a static shadow cache, kept while the camera
 		/// moves), and how their LODs are picked: the root view's camera and tangent of half its field of view, and its
-		/// screen width; or, with <see cref="LodTexels"/>, <see cref="LodWidth"/> is the view's texels per unit.
+		/// screen width; or, with <see cref="LodTexels"/>, <see cref="LodWidth"/> is the view's texels per unit (the tangent
+		/// is then 0, the camera still the root's, which their distance fade measures from).
 		/// </summary>
 		public bool KeepsSmallMeshes;
 		public Vector4 LodCamera;
@@ -674,7 +691,7 @@ internal abstract class GpuContext : IDisposable
 
 	/// <summary>
 	/// Allow one lazy frame copy for this translucent layer; with <paramref name="madeBefore"/>, an earlier part of the layer
-	/// made it, and its first reader here only binds it.
+	/// made it, and its first reader here only binds it. A multisampled frame resolves into it as <see cref="Resolve"/> resolves it.
 	/// </summary>
 	public abstract void BeginFrameBufferReads( GpuTexture copy, Rect viewport, bool madeBefore = false );
 
