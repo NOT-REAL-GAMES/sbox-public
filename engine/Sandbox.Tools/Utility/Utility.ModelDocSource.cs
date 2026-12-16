@@ -16,8 +16,8 @@ public static partial class EditorUtility
 			(FileSystem.Content?.GetRelativePath( absolutePath ) ?? FileSystem.Mounted?.GetRelativePath( absolutePath ))?.TrimStart( '/' );
 	}
 
-	// Asking the tool framework for a library that isn't there (Linux) takes the whole editor down with a fatal
-	// "missing or corrupt files" dialog, so only ask when the interop found it at startup.
+	// Asking the tool framework for a library it can't open (Linux) takes the whole editor down with a fatal
+	// "missing or corrupt files" dialog, so only ask when startup marked it available.
 	internal static bool EnsureModelDocService() =>
 		EngineTools.IsAvailable( "modeldoc_service" ) && g_pToolFramework2.InitEngineTool( "modeldoc_service" );
 

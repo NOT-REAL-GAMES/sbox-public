@@ -42,6 +42,15 @@ internal static class AssemblyInitialize
 
 	static void InitializeTool( string name, string library, System.Action initialize )
 	{
+		// Loading the library here isn't enough to use the tool. The tool framework opens it again as "tools/<library>"
+		// from the game folder, which fails outside Windows even when the library was built, and it treats that as fatal.
+		if ( !System.OperatingSystem.IsWindows() )
+		{
+			EngineTools.SetUnavailable( library );
+			Log.Warning( $"{name} is unavailable. {EngineTools.GetUnavailableMessage()}" );
+			return;
+		}
+
 		try
 		{
 			initialize();
