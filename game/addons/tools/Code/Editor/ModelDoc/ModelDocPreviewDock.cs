@@ -83,7 +83,7 @@ internal sealed partial class ModelDocPreview : Panel
 			var cameraObject = new GameObject( true, "camera" );
 			_camera = cameraObject.AddComponent<CameraComponent>();
 			_camera.ZNear = 0.1f;
-			_camera.ZFar = 4000;
+			_camera.ZFar = 100000; // map-sized models too, as in the scene view
 			_camera.FieldOfView = 70;
 			_camera.BackgroundColor = Color.Black;
 			_camera.WorldRotation = new Angles( 8, 180, 0 );
@@ -519,7 +519,7 @@ internal sealed partial class ModelDocPreview : Panel
 		}
 
 		ClearFlight();
-		_distance = (_distance + value.y * 24).Clamp( 1, 10000 );
+		_distance = (_distance + value.y * 24).Clamp( 1, _camera.ZFar );
 	}
 
 	public override void OnButtonEvent( ButtonEvent e )
@@ -617,7 +617,7 @@ internal sealed partial class ModelDocPreview : Panel
 		else if ( _zooming )
 		{
 			var zoom = (delta.x + delta.y) * 0.1f * EditorPreferences.OrbitZoomSpeed;
-			_distance = (_distance + (EditorPreferences.InvertOrbitZoom ? -zoom : zoom)).Clamp( 1, 10000 );
+			_distance = (_distance + (EditorPreferences.InvertOrbitZoom ? -zoom : zoom)).Clamp( 1, _camera.ZFar );
 		}
 		else if ( _panning )
 		{
