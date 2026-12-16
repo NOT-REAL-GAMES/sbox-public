@@ -44,7 +44,9 @@
       "Gamepad": true
     },
     "LaunchMode": "Launcher",
+    "ShowAvatar": true,
     "StartupScene": "scenes/sandbox.scene",
+    "MapStartupScene": "scenes/sandbox.scene",
     "SystemScene": "scenes/system.scene",
     "RecommendedMinPlayers": 1,
     "RecommendedMaxPlayers": 64,

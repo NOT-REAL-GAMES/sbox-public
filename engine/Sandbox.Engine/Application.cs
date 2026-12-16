@@ -14,6 +14,16 @@ public static class Application
 	/// </summary>
 	internal static bool IsInitialized { get; private set; }
 
+	/// <summary>Panel applications that run directly on Borealis, without the Source 2 engine.</summary>
+	[System.Diagnostics.CodeAnalysis.FeatureSwitchDefinition( "Sandbox.Application.IsManagedOnly" )]
+	internal static bool IsManagedOnly => IsStandalonePanelBuild || isManagedOnly;
+	private static bool isManagedOnly;
+	internal static void SetManagedOnly( bool value ) => isManagedOnly = value;
+
+	/// <summary>Publish-time restriction for apps containing only precompiled panels, without scenes or addon code.</summary>
+	[System.Diagnostics.CodeAnalysis.FeatureSwitchDefinition( "Sandbox.Application.IsStandalonePanelBuild" )]
+	internal static bool IsStandalonePanelBuild => AppContext.TryGetSwitch( "Sandbox.Application.IsStandalonePanelBuild", out var enabled ) && enabled;
+
 	/// <summary>
 	/// True while AppSystem.Shutdown is tearing down static resource references and native subsystems.
 	/// </summary>
@@ -153,6 +163,18 @@ public static class Application
 		LocalInstanceId = CommandLine.GetSwitchInt( "+instanceid", 1 );
 	}
 
+	/// <summary>
+	/// Gives a booted unit-test host the editor's resource identity, after a boot as the game's. Only the flag changes: the
+	/// tool framework and editor were never loaded, and what <see cref="Initialize"/> set up for the game stays.
+	/// </summary>
+	internal static void EnterToolsModeForTests()
+	{
+		if ( !IsInitialized || !IsUnitTest )
+			throw new InvalidOperationException( "Only a booted unit-test host can enter tools mode" );
+
+		IsEditor = true;
+	}
+
 	internal static void Shutdown()
 	{
 		IsInitialized = false;
@@ -179,7 +201,16 @@ public static class Application
 	/// The currently loaded game package. May be null if no game loaded. 
 	/// Controlled by GameMenuDll.
 	/// </summary>
-	internal static Package GamePackage { get; set; }
+	internal static Package GamePackage
+	{
+		get;
+		set
+		{
+			if ( ReferenceEquals( field, value ) ) return;
+			field = value;
+			GameWindow.Current?.SetGameTitle( value?.Title );
+		}
+	}
 
 	/// <summary>
 	/// The currently loaded game package's ident - if applicable.

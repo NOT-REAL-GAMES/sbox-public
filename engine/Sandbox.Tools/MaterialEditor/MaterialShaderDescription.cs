@@ -115,7 +115,7 @@ public sealed class MaterialShaderDescription
 				return new MaterialShaderDescription { Shader = name, Error = $"The shader \"{standsFor}\" can't be read: {refused}" };
 
 			var (module, _) = SlangMaterialCompiler.Module( modulePath, roots );
-			var applied = FeatureRules.Read( module ).Apply( features );
+			var applied = FeatureRuleCompiler.Read( module ).Apply( features );
 			return Parse( name, MaterialEditorDescription.Describe( module, features ), applied );
 		}
 		catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException or InvalidOperationException or ArgumentException or FormatException )

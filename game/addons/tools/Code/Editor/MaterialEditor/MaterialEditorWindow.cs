@@ -10,10 +10,11 @@ namespace Editor.MaterialEditor;
 /// <summary>
 /// The material editor: a material's shader, features and values on a property sheet beside a lit preview. Edits compile
 /// in memory as they're made, so the preview (and everything else showing the material) follows them; nothing reaches the
-/// file until it's saved.
+/// file until it's saved. Opened from the Apps menu: a material opened anywhere else is edited in the inspector
+/// (<see cref="Editor.Inspectors.MaterialAssetInspector"/>).
 /// </summary>
 [EditorApp( "Material Editor", "insert_photo", "For editing materials" )]
-public sealed class MaterialEditorWindow : Panel, IAssetEditor, AssetSystem.IEventListener
+public sealed class MaterialEditorWindow : Panel, AssetSystem.IEventListener
 {
 	const string LayoutCookie = "MaterialEditor.PanelLayout";
 	const string StyleSheetPath = "/styles/materialeditor.scss";
@@ -31,7 +32,6 @@ public sealed class MaterialEditorWindow : Panel, IAssetEditor, AssetSystem.IEve
 	readonly List<MaterialDocument> _redo = [];
 
 	Asset _asset;
-	string _editorKey;
 	string _sourcePath;
 	MaterialDocument _document;
 	MaterialShaderDescription _description;
@@ -59,22 +59,25 @@ public sealed class MaterialEditorWindow : Panel, IAssetEditor, AssetSystem.IEve
 	Sandbox.UI.StatusBar _statusBar;
 	PanelLabel _shaderLabel;
 
-	public bool CanOpenMultipleAssets => false;
-
 	bool IsDirty => _document is not null && CurrentText() != _savedText;
 
 	// EditorApp opens panel apps through this by reflection
 	public static void Open() => Create();
 
-	[EditorForAssetType( "vmat" )]
+	/// <summary>Open a material in a window of its own, or the one it's already open in.</summary>
 	public static void OpenAsset( Asset asset )
 	{
-		var editor = Create();
-		editor.AssetOpen( asset );
+		if ( FindOpen( asset ) is { } open )
+		{
+			open._window.Focus();
+			return;
+		}
 
-		editor._editorKey = asset.AbsolutePath ?? asset.Name;
-		IAssetEditor.OpenSingleEditors[editor._editorKey] = editor;
+		Create().AssetOpen( asset );
 	}
+
+	static MaterialEditorWindow FindOpen( Asset asset )
+		=> PanelWindow.All.SelectMany( x => x.Root.Children ).OfType<MaterialEditorWindow>().FirstOrDefault( x => x.IsValid && x._asset == asset );
 
 	static MaterialEditorWindow Create()
 	{
@@ -171,8 +174,6 @@ public sealed class MaterialEditorWindow : Panel, IAssetEditor, AssetSystem.IEve
 		RefreshUi();
 		return true;
 	}
-
-	void IAssetEditor.SelectMember( string memberName ) { }
 
 	void AssetSystem.IEventListener.OnAssetChanged( Asset asset )
 	{
@@ -583,15 +584,13 @@ public sealed class MaterialEditorWindow : Panel, IAssetEditor, AssetSystem.IEve
 			return;
 		}
 
-		if ( !IsValid || _asset is not null )
+		if ( !IsValid || _asset is not null || FindOpen( asset ) is not null )
 		{
-			IAssetEditor.OpenInEditor( asset, out _ );
+			OpenAsset( asset );
 			return;
 		}
 
 		AssetOpen( asset );
-		_editorKey = asset.AbsolutePath ?? asset.Name;
-		IAssetEditor.OpenSingleEditors[_editorKey] = this;
 	}
 
 	void Revert()
@@ -813,9 +812,6 @@ public sealed class MaterialEditorWindow : Panel, IAssetEditor, AssetSystem.IEve
 
 		if ( _docks is not null )
 			EditorCookie.Set( LayoutCookie, _docks.State );
-
-		if ( _editorKey is not null && IAssetEditor.OpenSingleEditors.GetValueOrDefault( _editorKey ) == this )
-			IAssetEditor.OpenSingleEditors.Remove( _editorKey );
 
 		base.OnDeleted();
 	}
