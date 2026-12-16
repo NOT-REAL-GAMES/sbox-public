@@ -143,14 +143,19 @@ internal sealed class BlendMaterial
 	public Vector4 BaseColor = new( 0.8f, 0.8f, 0.8f, 1 );
 	public float Metallic;
 	public float Roughness = 0.5f;
+	public float Specular = 0.5f;
 	public Vector3 Emission;
 	public float EmissionStrength;
 	public float Alpha = 1;
 	public float NormalStrength = 1;
 
+	/// <summary>How much of the surface scatters light beneath it, 0 to 1.</summary>
+	public float Subsurface;
+
 	public BlendTexture ColorTexture;
 	public BlendTexture MetallicTexture;
 	public BlendTexture RoughnessTexture;
+	public BlendTexture SpecularTexture;
 	public BlendTexture NormalTexture;
 	public BlendTexture EmissionTexture;
 	public BlendTexture AlphaTexture;

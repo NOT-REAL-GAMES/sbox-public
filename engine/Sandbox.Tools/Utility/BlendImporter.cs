@@ -194,9 +194,14 @@ public static class BlendImporter
 	}
 }
 
-/// <summary>Writes a material for the engine's standard shader from what a Blender material's Principled BSDF holds.</summary>
+/// <summary>
+/// Writes a material for the engine's Proxima shader from what a Blender material's Principled BSDF holds. Proxima draws
+/// transparency as a dither, so Blender's clipped, hashed and blended materials all use its alpha test.
+/// </summary>
 internal static class BlendMaterialWriter
 {
+	private const string Shader = "shaders/proxima.shader";
+
 	public static string Write( BlendMaterial material, string folder, string folderPath, List<string> warnings )
 	{
 		string Texture( BlendTexture texture, string role ) =>
@@ -208,67 +213,65 @@ internal static class BlendMaterialWriter
 
 		var color = Texture( material.ColorTexture, "colour" );
 		var normal = Texture( material.NormalTexture, "normal" );
-		var roughness = Texture( material.RoughnessTexture, "roughness" );
-		var metalness = Texture( material.MetallicTexture, "metalness" );
+		BlendTexture[] maskTextures = [material.MetallicTexture, material.RoughnessTexture, material.SpecularTexture];
+		var masks = BlendTextureImporter.ImportMasks( maskTextures, folder, folderPath, warnings, material.Name );
 		var emission = Texture( material.EmissionTexture, "emission" );
 		var alpha = Texture( material.AlphaTexture, "alpha" );
 		var glows = material.EmissionStrength > 0 && (emission is not null || material.Emission != System.Numerics.Vector3.Zero);
+
+		// An image scales a whole value; one that couldn't be read leaves what Blender starts a material with
+		float Mask( int index, float value, float fallback ) => maskTextures[index] is null || masks.Holds[index] ? value : fallback;
 
 		var text = new StringBuilder();
 		text.AppendLine( "// Made from a Blender material. It isn't written again, so edit it freely; delete it to have the next import remake it." );
 		text.AppendLine();
 		text.AppendLine( "Layer0" );
 		text.AppendLine( "{" );
-		text.AppendLine( "\tshader \"shaders/complex.shader\"" );
+		text.AppendLine( $"\tshader \"{Shader}\"" );
 		text.AppendLine();
-
-		if ( metalness is not null ) text.AppendLine( "\tF_METALNESS_TEXTURE 1" );
-		if ( material.Metallic > 0 || metalness is not null ) text.AppendLine( "\tF_SPECULAR 1" );
-		if ( glows ) text.AppendLine( "\tF_SELF_ILLUM 1" );
-		if ( material.AlphaMode == BlendAlphaMode.Clip ) text.AppendLine( "\tF_ALPHA_TEST 1" );
-		if ( material.AlphaMode == BlendAlphaMode.Blend ) text.AppendLine( "\tF_TRANSLUCENT 1" );
-
-		text.AppendLine();
-		text.AppendLine( $"\tTextureColor \"{color ?? "materials/default/default_color.tga"}\"" );
-		text.AppendLine( $"\tg_vColorTint \"{Colour( Gamma( material.BaseColor.X ), Gamma( material.BaseColor.Y ), Gamma( material.BaseColor.Z ) )}\"" );
-		text.AppendLine( $"\tTextureNormal \"{normal ?? "materials/default/default_normal.tga"}\"" );
-
-		// Without a map, roughness is a flat grey
-		text.AppendLine( $"\tTextureRoughness \"{roughness ?? Colour( material.Roughness, material.Roughness, material.Roughness )}\"" );
-		text.AppendLine( "\tTextureAmbientOcclusion \"materials/default/default_ao.tga\"" );
-
-		if ( metalness is not null )
-			text.AppendLine( $"\tTextureMetalness \"{metalness}\"" );
-		else
-			text.AppendLine( $"\tg_flMetalness \"{Number( material.Metallic )}\"" );
-
-		if ( glows )
-		{
-			text.AppendLine( $"\tTextureSelfIllumMask \"{emission ?? "[1.000 1.000 1.000 0.000]"}\"" );
-			text.AppendLine( $"\tg_vSelfIllumTint \"{Colour( Gamma( material.Emission.X ), Gamma( material.Emission.Y ), Gamma( material.Emission.Z ) )}\"" );
-			text.AppendLine( $"\tg_flSelfIllumBrightness \"{Number( material.EmissionStrength )}\"" );
-		}
 
 		if ( material.AlphaMode != BlendAlphaMode.Opaque )
 		{
-			if ( alpha is not null )
-				text.AppendLine( $"\tTextureTranslucency \"{alpha}\"" );
-			else
-				text.AppendLine( $"\tTextureTranslucency \"{Colour( material.Alpha, material.Alpha, material.Alpha )}\"" );
-
-			if ( material.AlphaMode == BlendAlphaMode.Clip )
-				text.AppendLine( $"\tg_flAlphaTestReference \"{Number( material.AlphaThreshold )}\"" );
+			text.AppendLine( "\tF_USE_ALPHA_TEST 1" );
+			text.AppendLine();
 		}
+
+		text.AppendLine( $"\tTextureColor \"{color ?? "materials/default/default_color.tga"}\"" );
+		text.AppendLine( $"\tg_vColorTint \"{Colour( Gamma( material.BaseColor.X ), Gamma( material.BaseColor.Y ), Gamma( material.BaseColor.Z ) )}\"" );
+		text.AppendLine( $"\tTextureNormal \"{normal ?? "materials/default/default_normal.tga"}\"" );
+		if ( normal is not null )
+			text.AppendLine( $"\tg_flNormalScale \"{Number( material.NormalStrength )}\"" );
+
+		if ( masks.Path is not null )
+			text.AppendLine( $"\tTextureOrs \"{masks.Path}\"" );
+
+		text.AppendLine( $"\tg_flMetalness \"{Number( Mask( 0, material.Metallic, 0 ) )}\"" );
+		text.AppendLine( $"\tg_flRoughness \"{Number( Mask( 1, material.Roughness, 0.5f ) )}\"" );
+		text.AppendLine( $"\tg_flSpecular \"{Number( Mask( 2, material.Specular, 0.5f ) )}\"" );
+
+		// Light passes through only as much as the material scatters beneath its surface in Blender
+		text.AppendLine( $"\tg_flSssScale \"{Number( 0.5f * material.Subsurface )}\"" );
+		text.AppendLine( $"\tg_flSssAmbient \"{Number( 0.5f * material.Subsurface )}\"" );
+
+		if ( glows )
+		{
+			text.AppendLine( $"\tTextureEmission \"{emission ?? Colour( Gamma( material.Emission.X ), Gamma( material.Emission.Y ), Gamma( material.Emission.Z ) )}\"" );
+			text.AppendLine( $"\tg_flEmissionStrength \"{Number( material.EmissionStrength )}\"" );
+		}
+
+		if ( material.AlphaMode != BlendAlphaMode.Opaque )
+			text.AppendLine( $"\tTextureTranslucency \"{alpha ?? Colour( material.Alpha, material.Alpha, material.Alpha )}\"" );
 
 		text.AppendLine( "}" );
 		return text.ToString();
 	}
 }
 
-/// <summary>Brings a Blender material's image into the project: copied, or one of its channels saved as an image of its own.</summary>
+/// <summary>Brings a Blender material's image into the project: copied, or made into an image the material can read.</summary>
 internal static class BlendTextureImporter
 {
-	public static string Import( BlendTexture texture, string folder, string folderPath, List<string> warnings, string materialName, string role )
+	/// <summary>An image's file, and the name and extension it goes by in the project; null, with a warning, when there's no using it.</summary>
+	private static (byte[] Bytes, string Name, string Extension)? Load( BlendTexture texture, List<string> warnings, string materialName, string role )
 	{
 		byte[] bytes = texture.Packed;
 		var sourceName = texture.Path is null ? texture.Name : Path.GetFileName( texture.Path );
@@ -283,7 +286,6 @@ internal static class BlendTextureImporter
 			bytes = File.ReadAllBytes( texture.Path );
 		}
 
-		var baseName = Sanitize( Path.GetFileNameWithoutExtension( sourceName ) );
 		var extension = Path.GetExtension( sourceName ).ToLowerInvariant();
 		if ( extension.Length is < 2 or > 5 || texture.Packed is not null )
 			extension = Sniff( bytes ) ?? (extension.Length is < 2 or > 5 ? ".png" : extension);
@@ -294,12 +296,98 @@ internal static class BlendTextureImporter
 			return null;
 		}
 
+		return (bytes, Sanitize( Path.GetFileNameWithoutExtension( sourceName ) ), extension);
+	}
+
+	/// <summary>What sets a texture's channel and inversion apart in a file name.</summary>
+	private static string Suffix( BlendTexture texture ) =>
+		(texture.Channel >= 0 ? "_" + "rgba"[texture.Channel] : "") + (texture.Invert ? "_inverted" : "");
+
+	/// <summary>Whether a file made from images is still newer than all of them.</summary>
+	private static bool IsCurrent( string target, params BlendTexture[] sources ) =>
+		File.Exists( target ) && sources.All( x => x?.Path is null || File.GetLastWriteTimeUtc( target ) >= File.GetLastWriteTimeUtc( x.Path ) );
+
+	private static readonly string[] MaskRoles = ["metalness", "roughness", "specular"];
+
+	/// <summary>
+	/// Packs a material's metalness, roughness and specular images into the red, green and blue of the one image Proxima
+	/// reads them from. Says which of them it holds; one it doesn't is white there, so the material's own number is used
+	/// as it is. Path is null when it holds none.
+	/// </summary>
+	public static (string Path, bool[] Holds) ImportMasks( BlendTexture[] textures, string folder, string folderPath, List<string> warnings, string materialName )
+	{
+		var files = textures.Select( ( x, i ) => x is null ? null : Load( x, warnings, materialName, MaskRoles[i] ) ).ToArray();
+		var holds = files.Select( x => x is not null ).ToArray();
+		if ( !holds.Contains( true ) )
+			return (null, holds);
+
+		if ( IsCurrent( Path.Combine( folder, FileName() ), textures ) )
+			return ($"{folderPath}/{FileName()}", holds);
+
+		var images = new Bitmap[files.Length];
+		try
+		{
+			for ( var i = 0; i < files.Length; i++ )
+			{
+				if ( files[i] is not { } file )
+					continue;
+
+				images[i] = Decode( file.Bytes );
+				holds[i] = images[i] is not null;
+				if ( !holds[i] )
+					warnings.Add( $"Material '{materialName}': its {MaskRoles[i]} image '{file.Name}{file.Extension}' couldn't be opened, so the material has none." );
+			}
+
+			if ( !holds.Contains( true ) )
+				return (null, holds);
+
+			// The largest image's size, each stretched to it
+			var width = images.Max( x => x?.Width ?? 0 );
+			var height = images.Max( x => x?.Height ?? 0 );
+			var values = images.Select( ( x, i ) => x is null ? null : Values( x, textures[i], width, height ) ).ToArray();
+
+			var pixels = new Color[width * height];
+			for ( var i = 0; i < pixels.Length; i++ )
+				pixels[i] = new Color( values[0]?[i] ?? 1, values[1]?[i] ?? 1, values[2]?[i] ?? 1, 1 );
+
+			using var packed = new Bitmap( width, height );
+			packed.SetPixels( pixels );
+			File.WriteAllBytes( Path.Combine( folder, FileName() ), packed.ToPng() );
+			return ($"{folderPath}/{FileName()}", holds);
+		}
+		finally
+		{
+			foreach ( var image in images )
+				image?.Dispose();
+		}
+
+		// Named by what it holds, so materials that share images share this
+		string FileName() =>
+			string.Concat( files.Select( ( x, i ) => holds[i] ? $"{x.Value.Name}{Suffix( textures[i] )}_{MaskRoles[i]}_" : "" ) ) + "ors.png";
+	}
+
+	/// <summary>A texture's value at each pixel of its image, stretched to a size.</summary>
+	private static float[] Values( Bitmap bitmap, BlendTexture texture, int width, int height )
+	{
+		using var resized = bitmap.Width == width && bitmap.Height == height ? null : bitmap.Resize( width, height );
+		return Array.ConvertAll( (resized ?? bitmap).GetPixels32(), pixel =>
+		{
+			var value = (texture.Channel switch { 1 => pixel.g, 2 => pixel.b, 3 => pixel.a, _ => pixel.r }) / 255f;
+			return texture.Invert ? 1 - value : value;
+		} );
+	}
+
+	public static string Import( BlendTexture texture, string folder, string folderPath, List<string> warnings, string materialName, string role )
+	{
+		if ( Load( texture, warnings, materialName, role ) is not var (bytes, baseName, extension) )
+			return null;
+
 		// One channel, or inverted: a new image
 		if ( texture.Channel >= 0 || texture.Invert )
 		{
-			var suffix = (texture.Channel >= 0 ? "_" + "rgba"[texture.Channel] : "") + (texture.Invert ? "_inverted" : "");
+			var suffix = Suffix( texture );
 			var target = Path.Combine( folder, baseName + suffix + ".png" );
-			if ( File.Exists( target ) && (texture.Path is null || File.GetLastWriteTimeUtc( target ) >= File.GetLastWriteTimeUtc( texture.Path )) )
+			if ( IsCurrent( target, texture ) )
 				return $"{folderPath}/{baseName}{suffix}.png";
 
 			using var bitmap = Decode( bytes );
@@ -326,7 +414,7 @@ internal static class BlendTextureImporter
 				return $"{folderPath}/{baseName}{suffix}.png";
 			}
 
-			warnings.Add( $"Material '{materialName}': its {role} is {(texture.Channel >= 0 ? "one channel of" : "the inverse of")} '{sourceName}', which couldn't be opened to take that from; the whole image is used." );
+			warnings.Add( $"Material '{materialName}': its {role} is {(texture.Channel >= 0 ? "one channel of" : "the inverse of")} '{baseName}{extension}', which couldn't be opened to take that from; the whole image is used." );
 		}
 
 		// Already in the project: use it where it is

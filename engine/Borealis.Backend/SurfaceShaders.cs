@@ -251,6 +251,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		["foliage"] = "foliage.shader",
 		["fur"] = "fur.shader",
 		["skin"] = "skin.shader",
+		["proxima"] = "proxima.shader",
 		["eyeball"] = "eyeball_surface.shader",
 		["citizen_eye"] = "citizen_eye.shader",
 		["bark"] = null,

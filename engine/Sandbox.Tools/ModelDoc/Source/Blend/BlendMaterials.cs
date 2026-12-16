@@ -139,7 +139,9 @@ internal sealed partial class BlendSceneReader
 
 		Scalar( Input( "Metallic" ), ref result.Metallic, ref result.MetallicTexture );
 		Scalar( Input( "Roughness" ), ref result.Roughness, ref result.RoughnessTexture );
+		Scalar( Input( "Specular IOR Level", "Specular" ), ref result.Specular, ref result.SpecularTexture );
 		Scalar( Input( "Alpha" ), ref result.Alpha, ref result.AlphaTexture );
+		result.Subsurface = Math.Clamp( SocketFloat( Input( "Subsurface Weight", "Subsurface" ), 0 ), 0, 1 );
 
 		void Scalar( BlendRef socket, ref float value, ref BlendTexture texture )
 		{
