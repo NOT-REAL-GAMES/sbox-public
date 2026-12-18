@@ -1,6 +1,7 @@
 using Sandbox.Network;
 using Sandbox.Tasks;
 using Sandbox.Diagnostics;
+using Sentry;
 using System;
 using System.Collections.Generic;
 using System.IO;
@@ -229,14 +230,21 @@ internal partial class GameInstanceDll
 	/// </summary>
 	internal CompileGroup NetworkCompileGroup { get; private set; }
 
+	void ReleaseNetworkCompilers()
+	{
+		CodeArchiveTable.OnChangeOrAdd = null;
+		CodeArchiveTable.PostNetworkUpdate = null;
+		NetworkCompileGroup?.Dispose();
+		NetworkCompileGroup = null;
+	}
+
 	/// <summary>
 	/// Registers the session's replicated tables and their live update handlers.
 	/// </summary>
 	public void InstallNetworkTables( NetworkSystem system )
 	{
 		// Buffer live changes in the table until the join snapshot has been resolved.
-		CodeArchiveTable.OnChangeOrAdd = null;
-		CodeArchiveTable.PostNetworkUpdate = null;
+		ReleaseNetworkCompilers();
 		system.AddHandler<RequestCodeArchive>( CodeArchiveTable.OnRequest );
 		system.InstallTable( CodeArchiveTable );
 		system.InstallTable( ServerPackages.StringTable );
@@ -244,8 +252,9 @@ internal partial class GameInstanceDll
 		{
 			if ( _initialNetworkScriptsPublished && entry.Read<ServerPackages.PackageInfo>().ResourcesReady )
 			{
-				// The host sent script declarations before marking these resources ready.
-				SyncContext.RunBlocking( ServerPackages.ClientInstallPackage( entry ) );
+				// The host sent script declarations before marking these resources ready. What it sends next can
+				// use the package, so that waits until we have it too, while the game carries on.
+				_ = system.HoldMessagesUntil( ServerPackages.ClientInstallPackage( entry ) );
 			}
 			else
 			{
@@ -257,7 +266,7 @@ internal partial class GameInstanceDll
 		{
 			if ( _initialNetworkScriptsPublished && entry.Read<WorkshopItems.ItemInfo>().ResourcesReady )
 			{
-				SyncContext.RunBlocking( WorkshopItems.InstallAsync( entry, loadResources: true ) );
+				_ = system.HoldMessagesUntil( WorkshopItems.InstallAsync( entry, loadResources: true ) );
 			}
 			else
 			{
@@ -274,8 +283,7 @@ internal partial class GameInstanceDll
 				// Package downloads can still finish through the async and Steam callbacks pumped here.
 				SyncContext.RunBlocking( ServerPackages.WaitForDownloads() );
 				SyncContext.RunBlocking( WorkshopItems.WaitForDownloadsAsync() );
-				var result = Game.Scripting.LoadNetworkFiles();
-				if ( !result.Success ) DisconnectForScriptErrors( result );
+				ReportScriptLoad( Game.Scripting.LoadNetworkFiles( onlyNewDiagnostics: true ) );
 			}
 		};
 		system.InstallTable( NetworkedSmallFiles.StringTable );
@@ -370,10 +378,17 @@ internal partial class GameInstanceDll
 		var scripting = Game.Scripting;
 		bool IsCurrentJoin() => join.IsCurrent && !scripting.IsDisposed;
 
-		NetworkCompileGroup = new CompileGroup( "server" ) { OptimizeArchives = Project.IsRetailGameClient };
-
 		// Prevent Tick from loading assemblies while the join does its own enrollment.
 		using var pauseAssemblyLoading = PauseLoadingAssemblies();
+
+		// A joining client hasn't loaded its own copy of the game. If every archive it has installed
+		// is the host's, load the install as shipped. Otherwise all of the code comes from the host.
+		var installed = PackageManager.InstalledArchives( Application.GameIdent ).ToArray();
+		if ( installed.Length > 0 && installed.All( a => CodeArchiveTable.Advertises( a.Name, a.Archive ) ) )
+		{
+			try { AssemblyEnroller.LoadPackage( Application.GameIdent ); }
+			catch ( Exception e ) { Log.Warning( e, $"Couldn't load the installed {Application.GameIdent}, using the host's code" ); }
+		}
 
 		var loaded = AssemblyEnroller?.GetLoadedAssemblies() ?? [];
 		bool archivesResolved;
@@ -386,6 +401,7 @@ internal partial class GameInstanceDll
 			return false;
 		}
 
+		NetworkCompileGroup = new CompileGroup( "server" ) { IsRuntime = !Application.IsEditor, OptimizeArchives = Project.IsRetailGameClient };
 		foreach ( var entry in CodeArchiveTable.Entries.Values )
 		{
 			QueueCodeArchive( entry, loaded );
@@ -403,14 +419,14 @@ internal partial class GameInstanceDll
 		}
 
 		var prepareScripts = scripting.PrepareNetworkFilesAsync( join.Token );
-		var packagesInstalled = await ServerPackages.InstallAll();
+		var packagesInstalled = await ServerPackages.InstallAll( join.Token );
 		if ( !IsCurrentJoin() ) return false;
 		if ( !packagesInstalled )
 		{
 			Disconnect( "Failed to download or load a required server package. Check the log for details." );
 			return false;
 		}
-		var workshopInstalled = await WorkshopItems.InstallAllAsync();
+		var workshopInstalled = await WorkshopItems.InstallAllAsync( join.Token );
 		if ( !IsCurrentJoin() ) return false;
 		if ( !workshopInstalled )
 		{
@@ -463,12 +479,8 @@ internal partial class GameInstanceDll
 		var scriptLoad = scripting.LoadNetworkFiles( scriptPreparation );
 		if ( !IsCurrentJoin() ) return false;
 
-		_initialNetworkScriptsPublished = scriptLoad.Success;
-		if ( !scriptLoad.Success )
-		{
-			DisconnectForScriptErrors( scriptLoad );
-			return false;
-		}
+		_initialNetworkScriptsPublished = ReportScriptLoad( scriptLoad );
+		if ( !_initialNetworkScriptsPublished ) return false;
 
 		await ServerPackages.LoadResources();
 		if ( !IsCurrentJoin() ) return false;
@@ -477,16 +489,28 @@ internal partial class GameInstanceDll
 	}
 
 	/// <summary>
-	/// A client that cannot load the host's script set cannot safely continue deserializing its scene.
+	/// Logs failures from the received scripts and disconnects if the remaining sources could not be applied.
 	/// </summary>
-	private void DisconnectForScriptErrors( ScriptSystem.FileLoadResult result )
+	private bool ReportScriptLoad( ScriptSystem.FileLoadResult result )
 	{
 		foreach ( var diagnostic in result.Diagnostics )
 		{
-			Log.Warning( $"{diagnostic.FilePath}: {diagnostic}" );
+			var mount = WorkshopItems.FindFile( diagnostic.FilePath, Game.Scripting.ReadNetworkSource( diagnostic.FilePath ) );
+			var addon = mount?.DisplayName;
+			var message = addon is null ? $"{diagnostic.FilePath}: {diagnostic}" : $"{diagnostic.FilePath} from {addon}: {diagnostic}";
+
+			Log.Warning( message );
+			SentrySdk.AddBreadcrumb( message, "script.load" );
+			Api.Activity.CurrentLoad?.ScriptFailure( diagnostic.FilePath, diagnostic.Code, mount?.Id ?? 0 );
 		}
 
-		Disconnect( "Failed to load server scripts. Check log for details." );
+		if ( !result.Applied )
+		{
+			Disconnect( "Failed to load server scripts. Check log for details." );
+			return false;
+		}
+
+		return true;
 	}
 
 	static string[] _interestingExtensions = new[] { "_c", ".scss", ".ttf" };

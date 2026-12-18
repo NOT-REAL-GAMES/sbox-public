@@ -5,6 +5,8 @@ public sealed partial class ScriptSystem
 	private Dictionary<string, string> _namedFiles = new( StringComparer.Ordinal );
 	private readonly Dictionary<string, Script.ScriptError> _fileStartupErrors = new( StringComparer.Ordinal );
 	private Script.ScriptError _fileLoadError;
+	private bool _restoreNamedFiles;
+	private bool _publishingNamedFiles;
 
 	/// <summary>
 	/// Outcome of a named-file update. Publication and startup are separate: startup failure does not undo
@@ -22,6 +24,9 @@ public sealed partial class ScriptSystem
 		/// </summary>
 		public bool Published { get; internal init; }
 
+		internal Script.ScriptError LoadError { get; init; }
+		internal bool Applied => LoadError is null && !RequiresReload;
+
 		/// <summary>
 		/// Whether the script module needs recovery at the next game tick or source load.
 		/// </summary>
@@ -30,7 +35,7 @@ public sealed partial class ScriptSystem
 		/// <summary>
 		/// Compilation, publication and startup diagnostics, with individual source filenames retained.
 		/// </summary>
-		public IReadOnlyList<Script.ScriptError> Diagnostics { get; internal init; }
+		public IReadOnlyList<Script.ScriptError> Diagnostics { get; internal set; }
 	}
 
 	/// <summary>
@@ -132,7 +137,7 @@ public sealed partial class ScriptSystem
 	{
 		var result = ApplyFiles( snapshot, restart, updateTable, prepared );
 		// A rejected edit on a fresh module can leave the accepted files waiting to be restored.
-		_restoreOnTick = Module.IsFaulted || (_compiledFiles is null && _namedFiles.Count > 0);
+		_restoreOnTick = Module.IsFaulted || (_restoreNamedFiles && _namedFiles.Count > 0);
 		return result;
 	}
 
@@ -145,24 +150,19 @@ public sealed partial class ScriptSystem
 		{
 			RecoverFaultedModule();
 			revision = Module.Revision;
-			var previousFiles = _compiledFiles ?? [];
-			var compiled = prepared?.Generated ?? (_compiledFiles is not null && snapshot == _namedFiles ? _compiledFiles : GenerateFiles( snapshot ));
+			var previousFiles = _restoreNamedFiles ? new Dictionary<string, string>() : _namedFiles;
 			var changes = new List<Breen.ScriptFileChange>();
 			var startupPaths = new List<string>();
-			foreach ( var (path, source) in compiled.OrderBy( x => x.Key, StringComparer.Ordinal ) )
+			foreach ( var (path, source) in snapshot.OrderBy( x => x.Key, StringComparer.Ordinal ) )
 			{
 				var exists = previousFiles.TryGetValue( path, out var previous );
 				if ( exists && previous == source && restart?.Contains( path ) != true ) continue;
-				var document = prepared is null ? CreateFileDocument( path, source, _parsedFiles ) : prepared.Documents[path];
+				var document = prepared is null ? ScriptNetworkWrappers.ParseFile( source, path ) : prepared.Documents[path];
 				changes.Add( exists ? Breen.ScriptFileChange.Replace( document ) : Breen.ScriptFileChange.Add( document ) );
-				if ( snapshot.TryGetValue( path, out var authored ) && (!exists || !_namedFiles.TryGetValue( path, out var oldSource )
-					|| authored != oldSource || restart?.Contains( path ) == true) )
-				{
-					startupPaths.Add( path );
-				}
+				startupPaths.Add( path );
 			}
 
-			foreach ( var path in previousFiles.Keys.Except( compiled.Keys ) )
+			foreach ( var path in previousFiles.Keys.Except( snapshot.Keys ) )
 			{
 				changes.Add( Breen.ScriptFileChange.Remove( path ) );
 			}
@@ -171,16 +171,12 @@ public sealed partial class ScriptSystem
 			if ( changes.Count > 0 )
 			{
 				Module.SetStartupStore( "local", new() );
-				_publishingGeneratedFiles = true;
+				_publishingNamedFiles = true;
 				publication = Module.ApplyBatch( changes );
 			}
 
-			// The table carries the authored text, even when an edit produces identical generated code.
-			_compiledFiles = compiled;
+			_restoreNamedFiles = false;
 			_namedFiles = snapshot;
-
-			if ( prepared is not null )
-				_parsedFiles = new( prepared.ParsedSources, StringComparer.Ordinal );
 
 			if ( _networkTable is not null && !ReceivesNetworkFiles )
 			{
@@ -197,7 +193,7 @@ public sealed partial class ScriptSystem
 				foreach ( var path in startupPaths )
 				{
 					var result = Module.RunStartup( publication, path );
-					if ( result.Error is { } error ) _fileStartupErrors[path] = error.ToEngineError();
+					if ( result.Error is { } error ) _fileStartupErrors[path] = error.ToEngineError( path );
 				}
 			}
 
@@ -206,9 +202,9 @@ public sealed partial class ScriptSystem
 				UnregisterAssembly();
 			}
 		}
-		catch ( FilePreparationException exception )
+		catch ( ScriptNetworkWrappers.SyncIndexerException exception )
 		{
-			_fileLoadError = exception.Error;
+			_fileLoadError = exception.Diagnostic();
 		}
 		catch ( Exception exception ) when ( exception is not OutOfMemoryException )
 		{
@@ -218,15 +214,17 @@ public sealed partial class ScriptSystem
 		}
 		finally
 		{
-			_publishingGeneratedFiles = false;
+			_publishingNamedFiles = false;
 		}
 
 		var diagnostics = Diagnostics;
+		var requiresReload = RequiresReload;
 		return new FileLoadResult
 		{
-			Success = !RequiresReload && diagnostics.Count == 0,
+			Success = !requiresReload && diagnostics.Count == 0,
 			Published = revision.HasValue && Module.Revision != revision,
-			RequiresReload = RequiresReload,
+			LoadError = _fileLoadError,
+			RequiresReload = requiresReload,
 			Diagnostics = diagnostics
 		};
 	}

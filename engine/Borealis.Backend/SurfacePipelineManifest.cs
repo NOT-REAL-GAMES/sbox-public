@@ -15,7 +15,8 @@ namespace Borealis.Backend;
 /// </summary>
 internal sealed class SurfacePipelineManifest
 {
-	const string Header = "borealis surface pipelines 1";
+	// Version 1 can supply duplicate specialization IDs even when the current stage has unique slots.
+	const string Header = "borealis surface pipelines 2";
 
 	/// <summary>Maximum number of pipeline requests retained across runs.</summary>
 	public const int MaxEntries = 20000;
@@ -108,6 +109,18 @@ internal sealed class SurfacePipelineManifest
 
 		lock ( gate ) Replayed += requests.Count;
 		return requests;
+	}
+
+	/// <summary>A released program needs its pipelines again on the next game load, including draws first seen this run.</summary>
+	public void Rearm( string file )
+	{
+		if ( path is null ) return;
+		lock ( gate )
+		{
+			var prefix = file + "\t";
+			var requests = lines.FindAll( line => line.StartsWith( prefix, StringComparison.OrdinalIgnoreCase ) );
+			if ( requests.Count > 0 ) pending[file] = requests;
+		}
 	}
 
 	/// <summary>Discards a request that cannot be replayed.</summary>

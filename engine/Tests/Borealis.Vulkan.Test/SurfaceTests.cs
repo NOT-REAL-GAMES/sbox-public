@@ -20,6 +20,48 @@ namespace BorealisVulkanTests;
 [DoNotParallelize]
 public class SurfaceTests : GpuTest
 {
+	[TestMethod]
+	[TestCategory( "Slow" )]
+	public void SharedVaryingsReadMeshSemantics()
+	{
+		Compiler();
+		var folder = Directory.CreateTempSubdirectory( "shared-varyings-" ).FullName;
+		try
+		{
+			var module = Path.Combine( folder, "shared.shader" );
+			File.WriteAllText( Path.Combine( folder, "mesh.slangh" ), """
+				public struct SharedVaryings
+				{
+					public float4 Color : COLOR0; public float4 Blend : TEXCOORD4;
+					public float3 PropLighting : TEXCOORD5;
+				}
+				""" );
+			File.WriteAllText( module, """
+				import sbox.surface.v1;
+				#include "mesh.slangh"
+				public struct SharedSurface : ISurface
+				{
+					typealias Varyings = SharedVaryings;
+					float Scale = 1;
+					public void Evaluate( SurfaceInput<Varyings> i, inout SurfaceOutput o )
+					{
+						o.Albedo = i.Varyings.PropLighting * i.Varyings.Color.rgb * i.Varyings.Blend.r * Scale;
+					}
+				}
+				""" );
+			var bin = EngineFolders.NativeIn( Path.GetDirectoryName( Core ) );
+			var compiler = new SlangCompiler( bin, [folder, Path.Combine( Core, "shaders" )] );
+			var generated = compiler.CompileSurface( module ).Generated;
+			StringAssert.Contains( generated, "v.Color = mesh.Color;" );
+			StringAssert.Contains( generated, "v.Blend = mesh.Blend;" );
+			StringAssert.Contains( generated, "v.PropLighting = mesh.PropLighting;" );
+		}
+		finally
+		{
+			Directory.Delete( folder, true );
+		}
+	}
+
 	const int Width = 256, Height = 160;
 
 	static string Core => ContentFiles.FindGame().Roots.FirstOrDefault();
@@ -650,14 +692,111 @@ public class SurfaceTests : GpuTest
 		using var backend = new BackendDevice( Device );
 		using var program = new SurfaceProgram( backend, compiled );
 		var pass = program.Pass( ShaderPasses.Forward );
-		Assert.IsTrue( pass.PixelOutputs?.Any( o => o.Location >= 1 ) == true, "rock's forward pass writes the normals at target 1" );
-		Assert.AreEqual( 1, pass.PixelWithoutOutputs.Count, "made with the program" );
-		var ahead = pass.PixelWithoutOutputs.Values.Single();
+		Assert.IsTrue( pass.Forms.Outputs?.Any( o => o.Location >= 1 ) == true, "rock's forward pass writes the normals at target 1" );
+		Assert.AreEqual( 1, pass.Forms.Modules.Count, "made with the program" );
+		var ahead = pass.Forms.Modules.Values.Single();
 		Assert.IsTrue( ahead.IsValid );
 
 		var info = program.Info( pass, backend.PulledLayout, Format.RGBA16Float, Format.D32Float, 1, null, null, SurfaceRenderState.Opaque, false, false, false, false );
 		Assert.AreEqual( ahead, info.FragmentShader, "a view without a normals target draws with the module made ahead" );
-		Assert.AreEqual( 1, pass.PixelWithoutOutputs.Count, "none made for the pipeline" );
+		Assert.AreEqual( 1, pass.Forms.Modules.Count, "none made for the pipeline" );
+	}
+
+	/// <summary>
+	/// A pass and its <c>Lightmapped</c> and <c>Skinned</c> forms have the same pixel stage, so they share its outputs and its
+	/// modules without some of them: the one made with the program is made once, a form a draw makes for one pass is found
+	/// made by the others, and the program destroys each once (a second destroy throws).
+	/// </summary>
+	[TestMethod]
+	public void PassesWithOnePixelStageShareItsModules()
+	{
+		var compiled = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
+		using var backend = new BackendDevice( Device );
+		var program = new SurfaceProgram( backend, compiled );
+		try
+		{
+			foreach ( var name in new[] { ShaderPasses.Forward, ShaderPasses.Forward + "AlphaTest" } )
+			{
+				var forms = new[] { "", ShaderPasses.Lightmapped, ShaderPasses.Skinned }.Select( s => program.Pass( name + s ) ).ToArray();
+				Assert.IsTrue( forms.All( p => p is not null ), $"{name} has its lightmapped and skinned forms" );
+				var plain = forms[0];
+				foreach ( var form in forms.Skip( 1 ) )
+				{
+					Assert.AreSame( plain.Pass.Pixel, form.Pass.Pixel, $"{form.Pass.Name}: the compiler shares the pixel stage" );
+					Assert.AreEqual( plain.Pixel, form.Pixel, $"{form.Pass.Name}: one pixel module" );
+					Assert.AreSame( plain.Forms.Modules, form.Forms.Modules, $"{form.Pass.Name}: its forms are the stage's" );
+					Assert.AreSame( plain.Forms.Outputs, form.Forms.Outputs, $"{form.Pass.Name}: outputs read once" );
+				}
+
+				Assert.AreEqual( 1, plain.Forms.Modules.Count, $"{name}: one made with the program, not one per pass" );
+				var ahead = plain.Forms.Modules.Values.Single();
+
+				// Into a view without a normals target, every form draws with the module made ahead (or, when none could be
+				// made, the stage's own)
+				foreach ( var form in forms )
+				{
+					var info = program.Info( form, backend.PulledLayout, Format.RGBA16Float, Format.D32Float, 1, null, null, SurfaceRenderState.Opaque, false, false, false, false );
+					Assert.AreEqual( ahead.IsValid ? ahead : plain.Pixel, info.FragmentShader, form.Pass.Name );
+				}
+
+				// One a draw makes for a pass (generic, so writing its coverage where it kills) is the others' too
+				var made = program.Info( forms[0], backend.PulledLayout, Format.RGBA16Float, Format.D32Float, 1, null, null, SurfaceRenderState.Opaque, false, false, false, false, generic: true ).FragmentShader;
+				var count = plain.Forms.Modules.Count;
+				foreach ( var form in forms.Skip( 1 ) )
+				{
+					var info = program.Info( form, backend.PulledLayout, Format.RGBA16Float, Format.D32Float, 1, null, null, SurfaceRenderState.Opaque, false, false, false, false, generic: true );
+					Assert.AreEqual( made, info.FragmentShader, form.Pass.Name );
+				}
+
+				Assert.AreEqual( count, plain.Forms.Modules.Count, $"{name}: none made again for the other passes" );
+			}
+
+			// Its GPU-driven passes have their own pixel stage, and their own forms
+			if ( program.Pass( ShaderPasses.Forward + ShaderPasses.GpuDriven ) is { } gpu && !ReferenceEquals( gpu.Pass.Pixel, program.Pass( ShaderPasses.Forward ).Pass.Pixel ) )
+				Assert.AreNotSame( program.Pass( ShaderPasses.Forward ).Forms.Modules, gpu.Forms.Modules );
+		}
+		finally
+		{
+			program.Dispose(); // Throws if a shared module is destroyed twice
+		}
+	}
+
+	[TestMethod]
+	public void ReplayFallbackOnlyBlocksOnceDrawn()
+	{
+		if ( !Device.Capabilities.PipelineLibraries ) Assert.Inconclusive( "Requires pipeline libraries" );
+		var rock = Compiler().CompileSurface( Path.Combine( Surfaces, "rock.shader" ) );
+		using var backend = new BackendDevice( Device );
+		backend.Surfaces.GenericDraws = true;
+		using var program = new SurfaceProgram( backend, rock );
+		var pass = program.Pass( ShaderPasses.Forward );
+		var vertex = BackendContext.GenericConstants( pass.Pass.Vertex, false, false, false );
+		var pixel = BackendContext.GenericConstants( pass.Pass.Pixel, false, false, false );
+		var request = new SurfacePipelineManifest.Request( pass, backend.PulledLayout, Format.RGBA16Float, Format.D32Float, 1,
+			null, null, 42, SurfaceRenderState.Opaque, false, false, false, false );
+		var info = program.Info( pass, request.Layout, request.Color, request.Depth, 1, vertex, pixel, request.State, false, false, false, false, generic: true );
+		if ( !Device.FastLinks( info ) ) Assert.Inconclusive( "Requires fast linking" );
+
+		var timeout = TimeSpan.FromSeconds( 60 );
+		Device.HoldBuilders = true;
+		try
+		{
+			program.Prewarm( [request] );
+			Assert.IsTrue( System.Threading.SpinWait.SpinUntil( () => System.Threading.Volatile.Read( ref program.Prewarmed ) == 1, timeout ) );
+			Assert.AreEqual( 0, Device.FallbackPartsPending );
+			for ( int i = 0; i < 2; i++ )
+			{
+				var draw = program.Pipeline( pass, request.Layout, request.Color, request.Depth, 1, vertex, pixel,
+					BackendContext.GenericKey( false, false, false ), request.State, generic: true );
+				Assert.IsFalse( draw.IsValid );
+				Assert.AreEqual( 1, Device.FallbackPartsPending );
+			}
+		}
+		finally
+		{
+			Device.HoldBuilders = false;
+			Assert.IsTrue( Device.WaitForPendingPipelines( timeout ) );
+		}
 	}
 
 	/// <summary>
@@ -719,6 +858,9 @@ public class SurfaceTests : GpuTest
 
 			Assert.IsTrue( read.Save(), "the dropped lines are written out" );
 			Assert.AreEqual( 2, File.ReadAllLines( file ).Length, "the header and the one good line" );
+			Assert.IsNull( read.Take( "rock.shader", program ) );
+			read.Rearm( "rock.shader" );
+			Assert.AreEqual( 1, read.Take( "rock.shader", program ).Count, "the next load replays the remaining request" );
 
 			File.WriteAllBytes( file, [0xff, 0xfe, 0x00, 0x01] );
 			Assert.AreEqual( 0, new SurfacePipelineManifest( file ).Loaded, "an unreadable file is an empty one" );
@@ -2254,6 +2396,7 @@ public class SurfaceTests : GpuTest
 				Assert.AreEqual( 0, first.Passes.ReadAhead, "nothing kept yet" );
 				using var drawer = new ShaderDrawer( first );
 				Assert.IsTrue( drawer.Variant( first.Shaders.Load( "shaders/passes/frame/clutter_cull_cs.shader" ), new ShaderAttributes() ) is { FromModule: true } );
+				Assert.IsNotNull( first.Shaders.MakeStandIn( first.Shaders.Load( "shaders/postprocess/pp_uber.shader" ), "Default" ) );
 				first.Passes.SaveStages();
 			}
 
@@ -2275,6 +2418,11 @@ public class SurfaceTests : GpuTest
 			}
 
 			Assert.AreEqual( 0, second.Passes.PendingAsks );
+			// The stand-in reads D_OVER at runtime. Prewarming the original source without D_OVER
+			// would compile an unused stage and leave the stand-in's pixel stage to the first draw.
+			var started = second.Passes.CompilesStarted;
+			Assert.IsNotNull( second.Shaders.MakeStandIn( second.Shaders.Load( "shaders/postprocess/pp_uber.shader" ), "Default" ) );
+			Assert.AreEqual( started, second.Passes.CompilesStarted );
 		}
 		finally
 		{
@@ -3749,6 +3897,7 @@ public class SurfaceTests : GpuTest
 
 			// A material resolves its state from its record, and a blended one is translucent
 			using var backend = new BackendDevice( Device );
+			backend.Surfaces.UseOffline = false; // This fixture writes source only.
 			var material = (SurfaceMaterial)backend.Surfaces.CreateMaterial( path, null, new Dictionary<string, float[]> { ["F_TRANSLUCENT"] = [1], ["Mode"] = [9] } );
 			Assert.IsTrue( material.RenderState is { Blend: SurfaceBlend.Alpha, DepthWrite: false } );
 			Assert.IsTrue( material.IsTranslucent );
@@ -4735,6 +4884,7 @@ public class SurfaceTests : GpuTest
 
 			// Update only the included header (remove S_OLD), recompile v2 offline, overwrite published .shader_c.
 			File.WriteAllText( headerPath, "// S_OLD removed\n" );
+			SlangCompiler.SourceChanged(); // No file watcher in this fixture. Invalidate the cached include timestamp.
 			var compiler2 = new SlangCompiler( bin, [shaders] ) { CacheFolder = Path.Combine( folder, "offline2" ), UseOffline = false };
 			Assert.AreEqual( OfflineResult.Compiled, compiler2.CompileLegacyCacheAsync( shaderPath, log: log.Add ).GetAwaiter().GetResult(), string.Join( "\n", log ) );
 			File.Copy( SlangOutput.PathOf( shaderPath ), published, overwrite: true );

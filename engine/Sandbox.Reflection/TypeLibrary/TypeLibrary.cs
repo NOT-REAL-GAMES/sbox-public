@@ -145,8 +145,23 @@ public partial class TypeLibrary
 		if ( types.Length == 0 )
 			return;
 
-		PostAddCallbacks = new ConcurrentQueue<Action>();
+		// Waiting for parallel reflection can pump the game queue and start another mount
+		// inside this registration. Publish the entire batch before running any callbacks.
+		var callbacks = new ConcurrentQueue<Action>();
+		using ( Sandbox.Tasks.SyncContext.Scope( null ) )
+		{
+			var previous = PostAddCallbacks;
+			PostAddCallbacks = callbacks;
+			try { RegisterBatch( types, isDynamic ); }
+			finally { PostAddCallbacks = previous; }
+		}
 
+		while ( callbacks.TryDequeue( out var callback ) )
+			callback();
+	}
+
+	void RegisterBatch( Type[] types, bool isDynamic )
+	{
 		try
 		{
 			// Bases first, so derived types can share the descriptions of the members they inherit
@@ -162,6 +177,9 @@ public partial class TypeLibrary
 				(waves[depth] ??= new List<Type>()).Add( t );
 			}
 
+			// Siblings walk the same base chain to inherit display attributes. Only share this
+			// reflection work inside the batch, so a hotload always sees the new attributes.
+			var baseDisplays = new ConcurrentDictionary<Type, DisplayInfo>();
 			for ( int i = 0; i < waves.Count; i++ )
 			{
 				var wave = waves[i];
@@ -171,12 +189,12 @@ public partial class TypeLibrary
 				{
 					for ( int j = 0; j < wave.Count; j++ )
 					{
-						AddType( wave[j], isDynamic );
+						AddType( wave[j], isDynamic, baseDisplays );
 					}
 				}
 				else
 				{
-					System.Threading.Tasks.Parallel.ForEach( wave, AddTypeParallelOptions, t => AddType( t, isDynamic ) );
+					System.Threading.Tasks.Parallel.ForEach( wave, AddTypeParallelOptions, t => AddType( t, isDynamic, baseDisplays ) );
 				}
 			}
 		}
@@ -194,16 +212,6 @@ public partial class TypeLibrary
 			InvalidateCache();
 			ResetBytePack();
 		}
-
-		//
-		// Call the callbacks on the main thread
-		//
-		while ( PostAddCallbacks.TryDequeue( out var callback ) )
-		{
-			callback();
-		}
-
-		PostAddCallbacks = null;
 	}
 
 	// These types get sucked in the library
@@ -461,11 +469,11 @@ public partial class TypeLibrary
 		return depth;
 	}
 
-	private void AddType( Type type, bool dynamicAssembly )
+	private void AddType( Type type, bool dynamicAssembly, ConcurrentDictionary<Type, DisplayInfo> baseDisplays = null )
 	{
 		TypeDescription previous = TakeRemovedType( type );
 
-		var typeData = TypeDescription.Create( this, type, dynamicAssembly, previous );
+		var typeData = TypeDescription.Create( this, type, dynamicAssembly, previous, baseDisplays );
 
 		typedata[type] = typeData;
 
@@ -548,7 +556,7 @@ public partial class TypeLibrary
 				}
 
 				StoreRemovedType( typeDescription );
-				typeDescription?.Dispose();
+				typeDescription?.Dispose( reinitialiseLater: true );
 			}
 		}
 

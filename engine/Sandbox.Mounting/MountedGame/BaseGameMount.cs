@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using Sandbox.Tasks;
 using System.IO;
 using System.Linq;
+using System.Runtime.CompilerServices;
 using System.Threading;
 using System.Threading.Tasks;
 
@@ -197,6 +198,8 @@ public abstract class BaseGameMount
 	volatile MountState _state;
 	bool _mountSucceeded;
 	readonly Lock _resourcesLock = new();
+	// Sources created by a loader must not reopen an archive from a later mount generation.
+	internal MountLifetime Lifetime { get; private set; }
 	readonly AsyncLocal<bool> _insideMount = new();
 	ResourceFolder _rootFolder;
 	internal bool HasFailed => _state == MountState.Failed;
@@ -236,7 +239,6 @@ public abstract class BaseGameMount
 	async Task<bool> PrepareResourcesAsync( int generation )
 	{
 		await PreparationSlots.WaitAsync().ConfigureAwait( false );
-		InsidePreparation.Value = true;
 		try
 		{
 			EnsureResources( generation );
@@ -244,24 +246,7 @@ public abstract class BaseGameMount
 		}
 		finally
 		{
-			InsidePreparation.Value = false;
 			PreparationSlots.Release();
-		}
-	}
-
-	/// <summary>
-	/// Index on this thread. Dependencies it asks for run inline, as they do under <see cref="PrepareAsync"/>.
-	/// </summary>
-	internal void Index()
-	{
-		InsidePreparation.Value = true;
-		try
-		{
-			EnsureResources();
-		}
-		finally
-		{
-			InsidePreparation.Value = false;
 		}
 	}
 
@@ -275,6 +260,7 @@ public abstract class BaseGameMount
 		{
 			if ( _state != MountState.Pending || (generation.HasValue && generation != _generation) ) return;
 
+			Lifetime = new();
 			_state = MountState.Loading;
 			_mountSucceeded = false;
 			_rootFolder = ResourceFolder.CreateRoot();
@@ -282,6 +268,10 @@ public abstract class BaseGameMount
 
 			// The mount and its awaited child work can look up entries already registered.
 			// Other callers, including shutdown, wait until the entire index is published.
+			// A synchronous first lookup can index a mount too. Its dependencies must
+			// run inline even when all the asynchronous preparation slots are busy.
+			var nested = InsidePreparation.Value;
+			InsidePreparation.Value = true;
 			_insideMount.Value = true;
 			try
 			{
@@ -309,6 +299,7 @@ public abstract class BaseGameMount
 			{
 				if ( failedEntries is not null ) _state = MountState.Failed;
 				_insideMount.Value = false;
+				InsidePreparation.Value = nested;
 			}
 		}
 
@@ -346,6 +337,8 @@ public abstract class BaseGameMount
 			_acceptingEntries = false;
 		}
 
+		Lifetime?.Close();
+		Lifetime = null;
 		if ( wasIndexed )
 		{
 			try { Shutdown(); }
@@ -595,5 +588,32 @@ public abstract class BaseGameMount
 
 		InitializeInternal( _host );
 		await MountInternal();
+	}
+}
+
+/// <summary>One mount generation. Dead sources leave no registrations behind.</summary>
+internal sealed class MountLifetime
+{
+	readonly ConditionalWeakTable<object, Action> callbacks = new();
+	bool closed;
+
+	internal void Register( object owner, Action close )
+	{
+		lock ( callbacks )
+		{
+			if ( !closed )
+			{
+				callbacks.Add( owner, close );
+				return;
+			}
+		}
+		close();
+	}
+
+	internal void Close()
+	{
+		lock ( callbacks ) closed = true;
+		foreach ( var entry in callbacks ) entry.Value();
+		callbacks.Clear();
 	}
 }

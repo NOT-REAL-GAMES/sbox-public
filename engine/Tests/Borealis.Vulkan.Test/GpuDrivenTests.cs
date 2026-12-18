@@ -3079,7 +3079,7 @@ public class GpuDrivenTests : RenderGpuTest
 
 	/// <summary>
 	/// Frame chunks a busy stretch added (a map's frames) are freed once their frame slot has gone a while without taking
-	/// from them; each slot keeps its first.
+	/// from them. A slot still drawing keeps what it uses. A fully idle slot releases everything.
 	/// </summary>
 	[TestMethod]
 	public void IdleFrameChunksAreFreed()
@@ -3100,6 +3100,13 @@ public class GpuDrivenTests : RenderGpuTest
 		}
 
 		Assert.AreEqual( 3, tables.FrameChunks );
+		for ( int f = 0; f < tables.FrameSlots * (GpuDrivenTables.IdleChunkTurns + 2); f++ )
+			tables.BeginFrame();
+
+		Assert.AreEqual( 0, tables.FrameChunks );
+		var resumed = tables.Allocate( 1024 );
+		Assert.IsTrue( Device.IsAlive( resumed.Buffer ) );
+		Assert.AreEqual( 1, tables.FrameChunks );
 		Device.WaitIdle();
 	}
 
@@ -3196,22 +3203,26 @@ public class GpuDrivenTests : RenderGpuTest
 		uint Record( int value ) =>
 			tables.Material( new GpuDrivenTables.MaterialRecordKey( material, 0, variant.Pixel, false, value ), 64, value, static ( v, bytes ) => BitConverter.TryWriteBytes( bytes, v ) );
 
-		const int Objects = GpuDrivenTables.MaxRecordsPerStage + 44, Frames = 12, Measured = 4;
-		long allocated = 0, bytesBefore = 0;
-		for ( int frame = 0; frame < Frames; frame++ )
+		const int Objects = GpuDrivenTables.MaxRecordsPerStage + 44, SlotFrames = 8;
+		int frame = 0;
+		void Frame()
+		{
+			for ( int i = 0; i < Objects; i++ ) Record( frame * Objects + i + 1 );
+			frame++;
+		}
+
+		while ( frame < SlotFrames )
 		{
 			tables.BeginFrame();
-			var measured = frame >= Frames - Measured;
-			if ( frame == Frames - Measured ) bytesBefore = tables.Bytes.Materials;
-			var start = GC.GetAllocatedBytesForCurrentThread();
-			for ( int i = 0; i < Objects; i++ ) Record( frame * Objects + i + 1 );
-			if ( measured ) allocated += GC.GetAllocatedBytesForCurrentThread() - start;
+			Frame();
 		}
+
+		var bytesBefore = tables.Bytes.Materials;
+		Allocations.AssertSettles( $"A frame of {Objects} values", Frame, beforePass: () => tables.BeginFrame() );
 
 		Assert.IsTrue( tables.Rings( material, variant.Pixel ), "it rings" );
 		Assert.IsFalse( tables.Churns( material, variant.Pixel ), $"{Objects} values a frame stay GPU-driven" );
 		Assert.AreEqual( bytesBefore, tables.Bytes.Materials, "no records added once its slots are made" );
-		Assert.AreEqual( 0, allocated, $"{Measured} frames of {Objects} values allocated nothing" );
 		Device.WaitIdle();
 	}
 

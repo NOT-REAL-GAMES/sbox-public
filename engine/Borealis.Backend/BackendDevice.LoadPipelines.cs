@@ -45,6 +45,15 @@ public sealed partial class BackendDevice
 		("shaders/passes/frame/skinning_cs.shader", [("D_MORPH", 0), ("D_DEFORMATION_VOLUME", 0)]),
 		("shaders/passes/frame/skinning_cs.shader", [("D_MORPH", 1), ("D_DEFORMATION_VOLUME", 0)]),
 		("shaders/passes/frame/skinning_cs.shader", [("D_MORPH", 0), ("D_DEFORMATION_VOLUME", 1)]),
+		("shaders/passes/lighting/particle_lighting_cs.shader", [("D_PASS", 0)]),
+		("shaders/passes/lighting/particle_lighting_cs.shader", [("D_PASS", 1)]),
+		("shaders/postprocess/postprocess_bloom_cs.shader", [("D_STAGE", 0)]),
+		("shaders/postprocess/postprocess_bloom_cs.shader", [("D_STAGE", 1)]),
+		("shaders/postprocess/postprocess_bloom_cs.shader", [("D_STAGE", 2)]),
+		("shaders/sprite/sprite_cs.shader", []),
+		("shaders/passes/frame/sort_cs.shader", [("D_CLEAR", 1)]),
+		("shaders/passes/frame/sort_cs.shader", [("D_LOCAL", 1)]),
+		("shaders/passes/frame/sort_cs.shader", []),
 		("shaders/passes/lighting/screen_space_reflections_classify_cs.shader", [("D_MSAA_NORMALS", 1)]),
 		("shaders/passes/lighting/screen_space_reflections_classify_cs.shader", [("D_MSAA_NORMALS", 0)]),
 		("shaders/passes/lighting/screen_space_reflections_cs.shader", [("D_PASS", 1), ("D_MSAA_NORMALS", 1)]),
@@ -83,6 +92,9 @@ public sealed partial class BackendDevice
 	Task loadPipelines;
 	volatile bool stopLoadPipelines;
 
+	/// <summary>Shadow quality used by the view's compute dispatches during the next load.</summary>
+	public int LoadShadowFilterQuality { get; set; }
+
 	/// <summary>
 	/// Queue common pipelines at load start. The loading screen polls <see cref="CompilingShaders"/> while workers prepare
 	/// variants and pipelines.
@@ -95,6 +107,8 @@ public sealed partial class BackendDevice
 		var gpu = Gpu;
 		var objects = MaterialCache;
 		var gpuDriven = GpuDriven;
+		var shadowQuality = LoadShadowFilterQuality;
+		int? Attribute( string name ) => name == "ShadowFilterQuality" ? shadowQuality : null;
 		loadPipelines = Task.Run( () =>
 		{
 			if ( cull is not null ) Queue( gpu, library, cull, [], null, objectsWithConstants: objects );
@@ -105,7 +119,7 @@ public sealed partial class BackendDevice
 
 			foreach ( var (path, combos) in gpuDriven ? objectDispatches.Concat( gpuDrivenDispatches ) : objectDispatches )
 			{
-				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) Queue( gpu, library, shader, combos, objects );
+				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) Queue( gpu, library, shader, combos, objects, attributes: Attribute );
 			}
 
 			foreach ( var (path, combos, color, layout) in objectDraws )
@@ -117,7 +131,8 @@ public sealed partial class BackendDevice
 
 	static readonly (string Shader, (string Name, int Value)[] Combos, Format Color, VertexStreamLayout Layout)[] startupDraws =
 	[
-		("shaders/ui/ui_cssbox_batched.shader", [], Format.RGBA8Unorm, null),
+		// PainterBatcher disables depth for screen UI. The default combo is neither this nor a world panel.
+		("shaders/ui/ui_cssbox_batched.shader", [("D_NO_ZTEST", 1)], Format.RGBA8Unorm, null),
 	];
 
 	// The engine's own .shader draws redrawn every frame whatever the game: the UI's, post processing's, sprites' and lines'.
@@ -142,7 +157,7 @@ public sealed partial class BackendDevice
 	Task startupPipelines;
 
 	/// <summary>Warm first-frame pipelines and prepare engine shader stand-ins once per device. Panel apps only need UI shaders.</summary>
-	public void QueueStartupPipelines( bool uiOnly = false )
+	public void QueueStartupPipelines( bool uiOnly = false, int shadowFilterQuality = 3 )
 	{
 		if ( !QueuesLoadPipelines || startupPipelines is not null ) return;
 		var library = Shaders;
@@ -155,6 +170,14 @@ public sealed partial class BackendDevice
 			foreach ( var (path, combos, color, layout) in startupDraws )
 			{
 				if ( !stopLoadPipelines && library.Load( path ) is { } shader ) QueueParts( gpu, library, shader, combos, color, layout, objects );
+			}
+			// World panels include the lighting library. A probe face can disable DDGI even in a lit scene,
+			// so warm both fragment specializations with the view's shadow quality.
+			if ( !uiOnly && !stopLoadPipelines && library.Load( "shaders/ui/ui_cssbox_batched.shader" ) is { } panel )
+			{
+				foreach ( var ddgi in new[] { 0, 1 } )
+					QueueParts( gpu, library, panel, [("D_WORLDPANEL", 1)], Format.RGBA16Float, null, objects,
+						name => name switch { "ShadowFilterQuality" => shadowFilterQuality, "DDGI_Enabled" => ddgi, _ => null } );
 			}
 
 			foreach ( var path in standInShaders )
@@ -228,13 +251,13 @@ public sealed partial class BackendDevice
 	internal void WaitForStartupPipelinesQueued() => startupPipelines?.Wait();
 
 	// Match the dispatch layout. The resident cull uses a material object only for variants with material constants.
-	void Queue( Device gpu, ShaderLibrary library, ShaderFile shader, (string Name, int Value)[] combos, MaterialObjectCache objects, MaterialObjectCache objectsWithConstants = null )
+	void Queue( Device gpu, ShaderLibrary library, ShaderFile shader, (string Name, int Value)[] combos, MaterialObjectCache objects, MaterialObjectCache objectsWithConstants = null, Func<string, int?> attributes = null )
 	{
 		try
 		{
 			for ( var tries = 0; tries < 2400 && !stopLoadPipelines; tries++ )
 			{
-				var variant = library.Variant( shader, shader.Modes[0].Name, [], name => Combo( combos, name ), static _ => null, false, out var pending );
+				var variant = library.Variant( shader, shader.Modes[0].Name, [], name => Combo( combos, name ), attributes ?? (static _ => null), false, out var pending );
 				// A compiling module may return a temporary program variant.
 				if ( !pending && variant?.Compute?.Bytecode is null )
 				{
@@ -258,13 +281,13 @@ public sealed partial class BackendDevice
 	}
 
 	// Match the draw's material-object layout so its pipeline can reuse the warmed parts.
-	void QueueParts( Device gpu, ShaderLibrary library, ShaderFile shader, (string Name, int Value)[] combos, Format color, VertexStreamLayout layout, MaterialObjectCache objects )
+	void QueueParts( Device gpu, ShaderLibrary library, ShaderFile shader, (string Name, int Value)[] combos, Format color, VertexStreamLayout layout, MaterialObjectCache objects, Func<string, int?> attributes = null )
 	{
 		try
 		{
 			for ( var tries = 0; tries < 2400 && !stopLoadPipelines; tries++ )
 			{
-				var variant = library.Variant( shader, shader.Modes[0].Name, [], name => Combo( combos, name ), static _ => null, false, out var pending );
+				var variant = library.Variant( shader, shader.Modes[0].Name, [], name => Combo( combos, name ), attributes ?? (static _ => null), false, out var pending );
 				if ( !pending && variant?.Vertex?.Bytecode is null )
 				{
 					return;

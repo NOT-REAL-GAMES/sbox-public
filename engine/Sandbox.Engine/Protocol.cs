@@ -11,9 +11,13 @@ public static class Protocol
 	public static int Api => 40;
 
 	/// <summary>
-	/// We cannot talk to servers or clients with a network protocol different to this.
+	/// The protocol we host on and require from joining clients.
 	/// </summary>
-	public static int Network => 1132;
+	public static int Network => 1134;
+
+	internal const int LegacyNetwork = 1132;
+
+	internal static bool CanJoin( int protocol ) => protocol == Network || protocol == LegacyNetwork;
 }
 
 // Api Versions
@@ -41,6 +45,8 @@ public static class Protocol
 
 
 // Network Versions
+// 1134. 16 December 2026 - Zstandard compression for large snapshots
+// 1133. 16 December 2026 - Collision sounds send the surface name hash instead of the local index
 // 1132. 14 December 2026 - Network file requests carry a source, revision, offset and manifest checksum
 // 1131. 8 December 2026 - LoadSceneBeginMsg carries the load target; scene snapshots carry the scene's name; LoadSceneSnapshotMsg carries the host's map
 // 1130. 8 December 2026 - Snapshots reference blobs from mounted files instead of sending them

@@ -77,15 +77,18 @@ public static partial class Graphics
 				b.Device.BuildersYield = true;
 				if ( !Application.IsStandalonePanelBuild && scenes )
 				{
-					b.Services.Surfaces.Warm();
-					b.Services.Passes.Warm();
+					gameShadersPending = DeferGameShaders;
+					if ( !gameShadersPending ) b.Services.Surfaces.Warm();
+					// In cooked builds this walks every core archive, including unused game and tool shaders.
+					// The player reads the passes requested by startup pipelines and draws instead.
+					if ( !gameShadersPending || !b.Services.Passes.UseOffline ) b.Services.Passes.Warm();
 
 					// Scene history includes shaders a panel app never draws. Keep that work out of its startup.
 					b.Services.Passes.Prewarm();
 				}
 
 				// The pipelines the menu's first frame draws with, made ahead on the builders
-				b.Services.QueueStartupPipelines( uiOnly: !scenes );
+				b.Services.QueueStartupPipelines( uiOnly: !scenes, shadowFilterQuality: Rendering.ShadowMapper.ShadowFilter );
 			} );
 			// Keep the task owning an early device until setup succeeded. Failure cleanup first stops the splash,
 			// then AbandonEarlyDevice can release the device even when setup never published it here.
@@ -203,6 +206,31 @@ public static partial class Graphics
 
 	// The process's Borealis.Vulkan device; null in a process that doesn't draw
 	static BorealisVulkanRenderBackend _borealisVulkan;
+
+	// A menu draws its own UI and may request individual surfaces. Leave the full set of
+	// map shaders and the previous game's recorded pipelines until a game is loading.
+	internal static bool DeferGameShaders => !Application.IsEditor && !Application.IsStandalone && !Application.IsUnitTest && !Application.IsBenchmark;
+	static bool gameShadersPending;
+
+	internal static void WarmGameShaders()
+	{
+		if ( !gameShadersPending || _borealisVulkan is null ) return;
+		gameShadersPending = false;
+		_borealisVulkan.Device.PrewarmRecordedShaders();
+		_borealisVulkan.Services.Surfaces.Warm();
+	}
+
+	internal static void MarkGameShaders()
+	{
+		if ( DeferGameShaders ) _borealisVulkan?.Services.Surfaces.MarkWarmedPrograms();
+	}
+
+	internal static void ReleaseGameShaders()
+	{
+		if ( !DeferGameShaders || _borealisVulkan is null ) return;
+		_borealisVulkan.Services.Surfaces.ReleaseUnusedPrograms();
+		gameShadersPending = true;
+	}
 
 	// A device message at its own severity
 	static void LogDeviceMessage( Borealis.Vulkan.DeviceMessage m )
@@ -790,7 +818,11 @@ public static partial class Graphics
 
 	/// <summary>
 	/// Copies pixel data from one texture to another on the GPU.
-	/// This does not automatically resize or scale the texture, format and size should be equal.
+	/// The selected levels must match in size and format. Copies requiring streamed data become
+	/// visible at a later frame boundary. Until then, draws see the previous contents. A subsequent
+	/// copy of the pending level shares the read. A failed read leaves the destination unchanged.
+	/// Writing to the destination, including binding it as a render target or generating mips,
+	/// cancels a pending copy. Partial writes operate on the previously visible pixels.
 	/// </summary>
 	public static void CopyTexture( Texture srcTexture, Texture dstTexture )
 	{
@@ -824,8 +856,12 @@ public static partial class Graphics
 
 	/// <summary>
 	/// Copies pixel data from one texture to another on the GPU.
-	/// This does not automatically resize or scale the texture, format and size should be equal.
-	/// This one lets you copy to/from arrays / specific mips.
+	/// The selected levels must match in size and format. Copies requiring streamed data become
+	/// visible at a later frame boundary. Until then, draws see the previous contents. A subsequent
+	/// copy of the pending level shares the read. A failed read leaves the destination unchanged.
+	/// Writing to the destination, including binding it as a render target or generating mips,
+	/// cancels a pending copy. Partial writes operate on the previously visible pixels.
+	/// Select a mip and array slice independently on each texture.
 	/// </summary>
 	public static void CopyTexture( Texture srcTexture, Texture dstTexture, int srcMipSlice = 0, int srcArraySlice = 0, int dstMipSlice = 0, int dstArraySlice = 0 )
 	{

@@ -615,7 +615,7 @@ public sealed class ShaderLibrary : IDisposable
 		// Outdated programs use incompatible bindings. Their embedded source must supply the module.
 		if ( shader.Outdated is not null && !gpuDriven )
 		{
-			NotLoaded( shader.Name, $"{shader.Outdated}, and the module made from its embedded source doesn't compile here" );
+			NotLoaded( shader.Name, $"{shader.Outdated}, and no compatible shader variant is ready" );
 			return ErrorVariant( dynamicCombos, attributes, requested );
 		}
 
@@ -894,7 +894,7 @@ public sealed class ShaderLibrary : IDisposable
 		lock ( modules )
 		{
 			if ( modules.TryGetValue( spirv, out var module ) ) return module;
-			module = gpu.CreateShader( spirv, name );
+			module = gpu.CreateImmutableShader( spirv, name );
 			modules[spirv] = module;
 			return module;
 		}
@@ -918,7 +918,7 @@ public sealed class ShaderLibrary : IDisposable
 			{
 				var changed = coverage ? SpirvReflection.CoverageForKills( spirv ) : null;
 				if ( locations != 0 ) changed = SpirvReflection.WithoutOutputs( changed ?? spirv, locations ) ?? changed;
-				module = changed is null ? default : gpu.CreateShader( changed, $"{stage}{(locations != 0 ? $" without outputs {locations:x}" : "")}{(coverage ? " writing coverage" : "")}" );
+				module = changed is null ? default : gpu.CreateImmutableShader( changed, $"{stage}{(locations != 0 ? $" without outputs {locations:x}" : "")}{(coverage ? " writing coverage" : "")}" );
 				fitted[key] = module;
 			}
 

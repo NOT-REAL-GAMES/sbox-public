@@ -254,7 +254,6 @@ public sealed partial class SurfaceShaders : IDisposable
 		["proxima"] = "proxima.shader",
 		["eyeball"] = "eyeball_surface.shader",
 		["citizen_eye"] = "citizen_eye.shader",
-		["bark"] = null,
 		["terrain_preview"] = "terrain_preview.shader",
 		["water_simple"] = "water_simple.shader",
 		["terrain"] = "terrain_surface.shader",
@@ -573,6 +572,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		}
 
 		// Reflect material modules on the worker before a draw needs their feature rules.
+		warmedPaths = paths;
 		WarmingModules = Task.Run( () =>
 		{
 			foreach ( var path in paths )
@@ -585,6 +585,37 @@ public sealed partial class SurfaceShaders : IDisposable
 
 	/// <summary>The default surfaces' modules being read by <see cref="Warm"/>, for tests.</summary>
 	internal Task WarmingModules { get; private set; }
+
+	List<string> warmedPaths;
+
+	/// <summary>Mark completed default programs at disconnect. A menu draw clears the mark.</summary>
+	public void MarkWarmedPrograms()
+	{
+		if ( warmedPaths is null ) return;
+		lock ( programs )
+		{
+			foreach ( var file in warmedPaths )
+				if ( programs.GetValueOrDefault( file ) is { } program ) program.UnusedSinceClose = true;
+		}
+	}
+
+	/// <summary>Retire default programs the menu hasn't used since the close, just as we retire a hotloaded program.</summary>
+	public void ReleaseUnusedPrograms()
+	{
+		if ( warmedPaths is null ) return;
+		lock ( programs )
+		{
+			foreach ( var file in warmedPaths )
+			{
+				if ( programs.GetValueOrDefault( file ) is not { UnusedSinceClose: true } program ) continue;
+				programs.Remove( file );
+				layouts.Remove( file );
+				program.Stale = true;
+				retired.Add( program );
+				Manifest?.Rearm( file );
+			}
+		}
+	}
 
 	/// <summary>
 	/// CPU-driven draws can read the record offset per pixel from the vertex stage or use a uniform offset per draw.
@@ -635,7 +666,7 @@ public sealed partial class SurfaceShaders : IDisposable
 	public string CacheFolder { get; set; }
 
 	/// <summary>
-	/// Whether shaders load cooked runtime resources, upgrading embedded source only for an incompatible version. Disable explicitly for shader authoring and compiler tests.
+	/// Load compiled surfaces without running Slang. Disable explicitly for shader authoring and compiler tests.
 	/// </summary>
 	public bool UseOffline { get; set; } = !Environment.GetCommandLineArgs().Any( a => a.Equals( "-no-offline-shaders", StringComparison.OrdinalIgnoreCase ) );
 
@@ -815,7 +846,11 @@ public sealed partial class SurfaceShaders : IDisposable
 	internal SurfaceProgram For( SurfaceMaterial material )
 	{
 		var known = material.Program;
-		if ( known is { Stale: false } && ReferenceEquals( known.Device, device ) ) return known;
+		if ( known is { Stale: false } && ReferenceEquals( known.Device, device ) )
+		{
+			if ( known.UnusedSinceClose ) known.UnusedSinceClose = false;
+			return known;
+		}
 
 		// Materials outside a model first record their passes on draw, including while the program is compiling.
 		if ( known is null && !material.PassesNoted )
@@ -838,6 +873,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		}
 
 		material.Program = program;
+		program.UnusedSinceClose = false;
 		return program;
 	}
 
@@ -1008,7 +1044,7 @@ public sealed partial class SurfaceShaders : IDisposable
 		} );
 	}
 
-	CompiledShader LoadSurfaceArchive( string path ) => GameShaderArchives.Surface( path, () => Path.GetDirectoryName( Path.GetDirectoryName( CoreShaders() ) ), Info );
+	CompiledShader LoadSurfaceArchive( string path ) => GameShaderArchives.Surface( path, () => Path.GetDirectoryName( Path.GetDirectoryName( CoreShaders() ) ) );
 
 	CompiledShader LoadCompiled( string path ) => LoadSurfaceArchive( path )
 		?? throw new InvalidDataException( $"{path}: the compiled shader has no surface or raw program. Rebuild its shader_c." );
@@ -1134,8 +1170,9 @@ internal sealed class SurfaceProgram : IDisposable
 
 	// Generic pipelines asked for and not linked yet (LinkGeneric), under the pipelines' lock: what to link once their parts
 	// are made; null for one that never links at once
-	readonly Dictionary<PipelineKey, GraphicsPipelineInfo?> unlinked = new();
-	readonly Dictionary<ImmediateKey, GraphicsPipelineInfo?> unlinkedImmediate = new();
+	readonly record struct PendingLink( GraphicsPipelineInfo? Info, bool Predicted );
+	readonly Dictionary<PipelineKey, PendingLink> unlinked = new();
+	readonly Dictionary<ImmediateKey, PendingLink> unlinkedImmediate = new();
 
 	/// <summary>The pipelines draws asked this program for, for tests.</summary>
 	internal int PipelineCount => pipelines.Count;
@@ -1173,12 +1210,8 @@ internal sealed class SurfaceProgram : IDisposable
 		public BindingLayoutHandle[] Sets;
 		internal bool SupportsForwardWave32;
 
-		/// <summary>
-		/// The pixel stage's outputs, read once (<see cref="FitOutputs"/>); its modules without some of them, by locations, bit 0
-		/// set for one that writes its coverage rather than killing (location 0 is never left out).
-		/// </summary>
-		internal IReadOnlyList<SpirvInput> PixelOutputs;
-		internal readonly Dictionary<uint, ShaderHandle> PixelWithoutOutputs = new();
+		// Shared by passes that use the same pixel stage. Null for vertex-only passes.
+		internal PixelForms Forms;
 
 		/// <summary>Whether the vertex stage reads its instance's index (<see cref="SpirvReflection.ReadsInstanceIndex"/>), read once.</summary>
 		internal bool ReadsInstanceIndex => readsInstanceIndex ??= Pass.Vertex?.Spirv is not { } spirv || SpirvReflection.Read( spirv ).ReadsInstanceIndex;
@@ -1214,6 +1247,19 @@ internal sealed class SurfaceProgram : IDisposable
 	// Its passes' vertex and pixel modules, one per stage however many passes share it: its own, destroyed with it
 	readonly Dictionary<CompiledStage, ShaderHandle> modules = new( ReferenceEqualityComparer.Instance );
 
+	/// <summary>
+	/// A pixel stage's outputs and its modules without some of them, made from its SPIR-V alone: one per stage, shared by every
+	/// pass that has it (a pass, its <c>Lightmapped</c> and <c>Skinned</c> forms), locked by <see cref="Modules"/>.
+	/// </summary>
+	internal sealed class PixelForms
+	{
+		public IReadOnlyList<SpirvInput> Outputs;
+		public readonly Dictionary<uint, ShaderHandle> Modules = new();
+	}
+
+	// Per pixel stage, like its modules: its own, destroyed with it
+	readonly Dictionary<CompiledStage, PixelForms> pixelForms = new( ReferenceEqualityComparer.Instance );
+
 	/// <summary>Disposed, or about to be (<see cref="SurfaceShaders.BeginFrame"/>): no draw may take it up again.</summary>
 	public bool Released
 	{
@@ -1225,6 +1271,7 @@ internal sealed class SurfaceProgram : IDisposable
 
 	/// <summary>Dropped: the frame since which its file has had no compile running, or 0 (<see cref="SurfaceShaders.BeginFrame"/>, under its programs lock).</summary>
 	internal long QuietSince;
+	internal volatile bool UnusedSinceClose;
 
 	public SurfaceProgram( BackendDevice device, CompiledShader compiled )
 	{
@@ -1237,7 +1284,7 @@ internal sealed class SurfaceProgram : IDisposable
 		ShaderHandle Module( CompiledStage stage )
 		{
 			if ( stage is null ) return default;
-			if ( !modules.TryGetValue( stage, out var module ) ) modules[stage] = module = device.Gpu.CreateShader( stage.Spirv, $"{compiled.Name} {stage.Entry}" );
+			if ( !modules.TryGetValue( stage, out var module ) ) modules[stage] = module = device.Gpu.CreateImmutableShader( stage.Spirv, $"{compiled.Name} {stage.Entry}" );
 			return module;
 		}
 
@@ -1260,6 +1307,11 @@ internal sealed class SurfaceProgram : IDisposable
 
 			var objects = passes[name] = new PassObjects { Pass = pass, Vertex = Module( pass.Vertex ), Pixel = Module( pass.Pixel ), Sets = sets };
 			objects.SupportsForwardWave32 = forwardWave32 && WritesNormals( objects );
+
+			if ( pass.Pixel is null ) continue;
+			if ( pixelForms.TryGetValue( pass.Pixel, out objects.Forms ) ) continue;
+
+			objects.Forms = pixelForms[pass.Pixel] = new PixelForms();
 			WithoutOutputsAhead( objects );
 		}
 	}
@@ -1271,15 +1323,15 @@ internal sealed class SurfaceProgram : IDisposable
 	void WithoutOutputsAhead( PassObjects pass )
 	{
 		if ( !pass.Pixel.IsValid || pass.Pass.Pixel?.Spirv is not { } spirv ) return;
-		pass.PixelOutputs = SpirvReflection.Read( spirv ).Outputs;
+		pass.Forms.Outputs = SpirvReflection.Read( spirv ).Outputs;
 		var past = 0u;
-		foreach ( var output in pass.PixelOutputs )
+		foreach ( var output in pass.Forms.Outputs )
 		{
 			if ( output.Location is >= 1 and < 32 ) past |= 1u << output.Location;
 		}
 
 		if ( past == 0 ) return;
-		pass.PixelWithoutOutputs[past] = SpirvReflection.WithoutOutputs( spirv, past ) is { } changed ? device.Gpu.CreateShader( changed, $"{Compiled.Name} {pass.Pass.Pixel.Entry} without outputs {past:x}" ) : default;
+		pass.Forms.Modules[past] = SpirvReflection.WithoutOutputs( spirv, past ) is { } changed ? device.Gpu.CreateImmutableShader( changed, $"{Compiled.Name} {pass.Pass.Pixel.Entry} without outputs {past:x}" ) : default;
 	}
 
 	static BindingType Type( ShaderBinding binding ) => binding.Kind switch
@@ -1595,7 +1647,7 @@ internal sealed class SurfaceProgram : IDisposable
 
 		foreach ( var (pass, family) in chosen )
 		{
-			QueueFallbackForPass( pass, family, blockingLoad: true );
+			QueueFallbackForPass( pass, family, noted: true );
 		}
 	}
 
@@ -1614,7 +1666,7 @@ internal sealed class SurfaceProgram : IDisposable
 			foreach ( var pass in passes.Values ) all.Add( (pass, FamilyOfPass( pass.Pass.Name )) );
 		}
 
-		foreach ( var (pass, family) in all ) QueueFallbackForPass( pass, family, blockingLoad: false );
+		foreach ( var (pass, family) in all ) QueueFallbackForPass( pass, family, noted: false );
 	}
 
 	static SurfacePassFamilies FamilyOfPass( string name )
@@ -1626,14 +1678,14 @@ internal sealed class SurfaceProgram : IDisposable
 		return SurfacePassFamilies.Forward;
 	}
 
-	void QueueFallbackForPass( PassObjects pass, SurfacePassFamilies family, bool blockingLoad )
+	void QueueFallbackForPass( PassObjects pass, SurfacePassFamilies family, bool noted )
 	{
 		var withNormals = device.Surfaces.ForwardNormals;
 		if ( FallbackInfo( pass, family, withNormals ) is { } info )
 		{
 			try
 			{
-				if ( blockingLoad ) device.Gpu.QueueFallbackParts( info );
+				if ( noted ) device.Gpu.QueueFallbackParts( info, predicted: true );
 				else if ( device.Gpu.FastLinks( info ) ) device.Gpu.QueuePipelineParts( info, PipelineParts.PreRasterization | PipelineParts.FragmentShader, speculative: false, order: 500 );
 			}
 			catch ( Exception e ) when ( e is GpuException or ArgumentException or InvalidOperationException )
@@ -1644,7 +1696,7 @@ internal sealed class SurfaceProgram : IDisposable
 
 		// Also queue the other normals-target output form in the background (e.g. cube captures or views without a normals target)
 		var color = family is SurfacePassFamilies.Forward or SurfacePassFamilies.ForwardAlphaTest;
-		if ( color && WritesNormals( pass ) && pass.PixelWithoutOutputs.Count > 0 && FallbackInfo( pass, family, !withNormals ) is { } alt && device.Gpu.FastLinks( alt ) )
+		if ( color && WritesNormals( pass ) && pass.Forms.Modules.Count > 0 && FallbackInfo( pass, family, !withNormals ) is { } alt && device.Gpu.FastLinks( alt ) )
 		{
 			try
 			{
@@ -1765,8 +1817,8 @@ internal sealed class SurfaceProgram : IDisposable
 			else
 			{
 				pipelines[key] = made;
-				Prewarmed++;
-				AheadGeneric( key, r.Pass, r.Layout, r.VertexConstants, r.PixelConstants, r.State, r.Ids, r.OpaqueFade, r.DepthEqual, normals );
+				AheadGeneric( key, r.Pass, r.Layout, r.VertexConstants, r.PixelConstants, r.State, r.Ids, r.OpaqueFade, r.DepthEqual, normals, predicted: true );
+				Interlocked.Increment( ref Prewarmed );
 			}
 		}
 	}
@@ -1824,14 +1876,14 @@ internal sealed class SurfaceProgram : IDisposable
 	}
 
 	/// <summary>A generic pipeline (<see cref="LinkGeneric"/>), left out of the manifest. Under the pipelines' lock.</summary>
-	PipelineHandle GenericPipeline( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, bool normals )
+	PipelineHandle GenericPipeline( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, bool normals, bool predicted = false )
 	{
 		if ( disposed ) return default;
 		return LinkGeneric( pipelines, unlinked, key, () =>
 		{
 			var info = Info( pass, layout, key.Color, key.Depth, key.Samples, vertexConstants, pixelConstants, state, ids, opaqueFade, depthEqual, normals, key.Stencil, generic: true );
 			return info with { FragmentWave32 = key.FragmentWave32, MadeOnBuilders = false, Name = $"{info.Name} generic" };
-		} );
+		}, predicted );
 	}
 
 	/// <summary>
@@ -1839,17 +1891,26 @@ internal sealed class SurfaceProgram : IDisposable
 	/// none until its parts are made, which <see cref="PrepareParts"/> queues as the program's materials load (and this, if
 	/// nothing did). None ever for one that can't fast-link. Under the pipelines' lock.
 	/// </summary>
-	PipelineHandle LinkGeneric<TKey>( IDictionary<TKey, PipelineHandle> made, Dictionary<TKey, GraphicsPipelineInfo?> waiting, TKey key, Func<GraphicsPipelineInfo> describe )
+	PipelineHandle LinkGeneric<TKey>( IDictionary<TKey, PipelineHandle> made, Dictionary<TKey, PendingLink> waiting, TKey key, Func<GraphicsPipelineInfo> describe, bool predicted = false )
 	{
-		if ( !waiting.TryGetValue( key, out var info ) )
+		var first = !waiting.TryGetValue( key, out var pending );
+		if ( first )
 		{
 			var described = describe();
-			info = device.Gpu.FastLinks( described ) ? described : null;
-			waiting[key] = info;
-			if ( info is { } queue && !device.Gpu.LinksAtOnce( queue ) ) device.Gpu.QueueFallbackParts( queue );
+			waiting[key] = pending = new PendingLink( device.Gpu.FastLinks( described ) ? described : null, predicted );
 		}
 
-		if ( info is not { } ready || !device.Gpu.LinksAtOnce( ready ) ) return default;
+		if ( pending.Info is not { } ready ) return default;
+		if ( !device.Gpu.LinksAtOnce( ready ) )
+		{
+			// The first draw promotes replay work even when a builder already owns the parts.
+			if ( first || pending.Predicted && !predicted )
+			{
+				if ( !first ) waiting[key] = pending with { Predicted = false };
+				device.Gpu.QueueFallbackParts( ready, predicted );
+			}
+			return default;
+		}
 		waiting.Remove( key );
 		PipelineHandle pipeline;
 		using ( Zones.PipelineCreate.Start() ) pipeline = device.Gpu.CreateGraphicsPipeline( ready );
@@ -1861,7 +1922,7 @@ internal sealed class SurfaceProgram : IDisposable
 	/// Links (or queues the parts of) the generic fallback shared across specialization values when the pass supports it.
 	/// The caller holds the pipelines lock.
 	/// </summary>
-	void AheadGeneric( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, bool normals )
+	void AheadGeneric( PipelineKey key, PassObjects pass, VertexLayout layout, SpecializationConstant[] vertexConstants, SpecializationConstant[] pixelConstants, SurfaceRenderState state, bool ids, bool opaqueFade, bool depthEqual, bool normals, bool predicted = false )
 	{
 		if ( !device.Surfaces.GenericDraws || disposed ) return;
 		var pixelStage = pass.Pixel.IsValid ? pass.Pass.Pixel : null;
@@ -1874,7 +1935,7 @@ internal sealed class SurfaceProgram : IDisposable
 		if ( vertex is null || pixelStage is not null && pixel is null ) return;
 
 		var generic = key with { Constants = BackendContext.GenericKey( perPixel, opaqueFade, skybox ), Features = 0, Generic = true };
-		if ( !pipelines.ContainsKey( generic ) ) GenericPipeline( generic, pass, layout, vertex, pixel, state, ids, opaqueFade, depthEqual, normals );
+		if ( !pipelines.ContainsKey( generic ) ) GenericPipeline( generic, pass, layout, vertex, pixel, state, ids, opaqueFade, depthEqual, normals, predicted );
 
 		static bool Has( SpecializationConstant[] constants, uint id )
 		{
@@ -2035,11 +2096,11 @@ internal sealed class SurfaceProgram : IDisposable
 		var coverage = generic && device.Gpu.NeverFastLinks( info.FragmentShader );
 
 		var colors = info.ColorFormats ?? [];
-		lock ( pass.PixelWithoutOutputs )
+		lock ( pass.Forms.Modules )
 		{
-			pass.PixelOutputs ??= SpirvReflection.Read( spirv ).Outputs;
+			pass.Forms.Outputs ??= SpirvReflection.Read( spirv ).Outputs;
 			var unused = 0u;
-			foreach ( var output in pass.PixelOutputs )
+			foreach ( var output in pass.Forms.Outputs )
 			{
 				if ( output.Location is < 1 or >= 32 ) continue;
 				var fits = output.Location < colors.Length && colors[output.Location] != Format.Unknown && colors[output.Location].IsInteger() == (output.Kind != SpirvScalar.Float);
@@ -2050,12 +2111,12 @@ internal sealed class SurfaceProgram : IDisposable
 
 			// None made (an output reached other than by whole loads and stores, a kill this can't rewrite): the stage's own
 			var key = unused | (coverage ? 1u : 0u);
-			if ( !pass.PixelWithoutOutputs.TryGetValue( key, out var module ) )
+			if ( !pass.Forms.Modules.TryGetValue( key, out var module ) )
 			{
 				var changed = coverage ? SpirvReflection.CoverageForKills( spirv ) : null;
 				if ( unused != 0 ) changed = SpirvReflection.WithoutOutputs( changed ?? spirv, unused ) ?? changed;
 				var name = $"{Compiled.Name} {pass.Pass.Pixel.Entry}{(unused != 0 ? $" without outputs {unused:x}" : "")}{(coverage ? " writing coverage" : "")}";
-				pass.PixelWithoutOutputs[key] = module = changed is null ? default : device.Gpu.CreateShader( changed, name );
+				pass.Forms.Modules[key] = module = changed is null ? default : device.Gpu.CreateImmutableShader( changed, name );
 			}
 
 			if ( module.IsValid ) info.FragmentShader = module;
@@ -2172,12 +2233,13 @@ internal sealed class SurfaceProgram : IDisposable
 			immediatePipelines.Clear();
 		}
 
-		foreach ( var pass in passes.Values )
+		// Each pixel stage's once, however many passes share it; a pass without a pixel stage makes none
+		foreach ( var forms in pixelForms.Values )
 		{
-			lock ( pass.PixelWithoutOutputs )
+			lock ( forms.Modules )
 			{
-				foreach ( var module in pass.PixelWithoutOutputs.Values.Where( m => m.IsValid ) ) device.Gpu.Destroy( module );
-				pass.PixelWithoutOutputs.Clear();
+				foreach ( var module in forms.Modules.Values.Where( m => m.IsValid ) ) device.Gpu.Destroy( module );
+				forms.Modules.Clear();
 			}
 		}
 

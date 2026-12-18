@@ -108,9 +108,9 @@ public class AppSystem
 	/// <summary>
 	/// Create the Game (Sandbox.GameInstance)
 	/// </summary>
-	protected void CreateGame()
+	protected void CreateGame( bool deferPreJit = false )
 	{
-		GameInstanceDll.Create();
+		GameInstanceDll.Create( deferPreJit );
 	}
 
 	/// <summary>
@@ -196,7 +196,7 @@ public class AppSystem
 
 		try { Api.Shutdown(); } catch { }
 
-		try { NLog.LogManager.Shutdown(); } catch { }
+		Diagnostics.Logging.Shutdown();
 
 		try { NativeEngine.EngineGlobal.Plat_ExitProcess( 1 ); } catch { }
 	}

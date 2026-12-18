@@ -132,8 +132,10 @@
             if ( !Game.InGame || !PlatformMenu.CurrentHasOwnMenu ) return true;
 
             // Over a game's own menu, the game has the mouse - so nothing here's hovered, and asking that would never
-            // hand it over. Where the pointer is says if it's over the dock.
-            return (DockPanel.IsValid() && DockPanel.ContainsPointer)
+            // hand it over. Where the pointer is says if it's over the dock. The overlay root ignores pointer events,
+            // so only its interactive children give it hover.
+            return MenuOverlay.Instance?.HasHovered == true
+                || (DockPanel.IsValid() && DockPanel.ContainsPointer)
                 || (SideIn is { } side && side.Box.Rect.IsInside( Mouse.Position ));
         }
     }
@@ -151,6 +153,9 @@
     public bool FriendsOpen => Side == SidePanel.Friends;
 
     public bool RewardsOpen => Side == SidePanel.Rewards;
+
+    internal Rect? RewardsBounds => Visible && RewardsOpen && !PlatformMenu.IsSwitching && RewardsSide.IsValid()
+        ? RewardsSide.Box.Rect : null;
 
     Panel SideIn => Side switch
     {
@@ -233,7 +238,7 @@
         if ( downloads.Any( x => !x.Complete ) ) return DownloadProgress( art, game, downloads );
 
         var step = LoadingView.IsVisible ? LoadingView.StepFraction ?? LoadingView.LoadFraction : null;
-        var status = step.HasValue ? LoadingView.Title : null;
+        var status = step.HasValue ? LoadingView.Title : LoadingView.ShaderStatus;
         if ( string.IsNullOrWhiteSpace( status ) )
             status = "#menu.common.loading_ellipsis";
 
@@ -249,7 +254,7 @@
             ? $"{MenuProject.Overlay.Overlays.LoadingOverlay.SizeIn( size * fraction, size )} of {MenuProject.Overlay.Overlays.LoadingOverlay.Size( size )}"
             : $"{fraction * 100:0}%";
 
-        return new( art, title, Math.Round( fraction, 3 ), mbps > 0 ? $"{amount} · {mbps:0} Mbps" : amount );
+        return new( art, title, Math.Round( fraction, 3 ), LoadingView.ShaderStatus ?? (mbps > 0 ? $"{amount} · {mbps:0} Mbps" : amount) );
     }
 
     /// <summary>

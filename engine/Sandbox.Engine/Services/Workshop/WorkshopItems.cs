@@ -283,9 +283,9 @@ internal sealed class WorkshopItems
 	/// <summary>
 	/// Downloads a host-selected item. Resource loading waits until the client has received its scripts.
 	/// </summary>
-	internal Task<bool> InstallAsync( StringTable.Entry entry, bool loadResources = false )
+	internal Task<bool> InstallAsync( StringTable.Entry entry, bool loadResources = false, CancellationToken token = default )
 	{
-		return InstallAsync( entry.Read<ItemInfo>(), publish: false, loadResources, default );
+		return InstallAsync( entry.Read<ItemInfo>(), publish: false, loadResources, token );
 	}
 
 	/// <summary>
@@ -509,11 +509,11 @@ internal sealed class WorkshopItems
 	/// <summary>
 	/// Mounts the initial item list before the client runs the host's scripts.
 	/// </summary>
-	internal async Task<bool> InstallAllAsync()
+	internal async Task<bool> InstallAllAsync( CancellationToken token = default )
 	{
 		foreach ( var entry in StringTable.Entries.Values.ToArray() )
 		{
-			if ( !await InstallAsync( entry ) ) return false;
+			if ( token.IsCancellationRequested || !await InstallAsync( entry, token: token ) ) return false;
 		}
 
 		return !HasFailures;
@@ -648,6 +648,35 @@ internal sealed class WorkshopItems
 	/// Finds the mounted content without fetching a package or starting another download.
 	/// </summary>
 	internal WorkshopFileSystem Get( ulong id ) => items.GetValueOrDefault( id )?.Mount;
+
+	/// <summary>
+	/// The mounted item that uniquely matches the script source sent by the host.
+	/// </summary>
+	internal WorkshopFileSystem FindFile( string path, string source )
+	{
+		if ( string.IsNullOrEmpty( path ) || source is null ) return null;
+
+		WorkshopFileSystem match = null;
+		foreach ( var item in items.Values )
+		{
+			var mount = item.Mount;
+			if ( mount is null || !mount.FileExists( path ) ) continue;
+			try
+			{
+				var context = new ResourceLoadContext( path, mount.ReadAllBytes( path ) );
+				if ( context.ReadSourceAsString() != source ) continue;
+			}
+			catch ( Exception e ) when ( e is IOException or UnauthorizedAccessException )
+			{
+				return null;
+			}
+			if ( match is not null ) return null;
+
+			match = mount;
+		}
+
+		return match;
+	}
 
 	/// <summary>
 	/// Removes one requirement. Files remain available to existing resources until the game closes.

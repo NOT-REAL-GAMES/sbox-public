@@ -249,6 +249,7 @@ internal class GameInstance : IGameInstance
 		{
 			PackageIdent = identWithVersion,
 			Package = _package,
+			SkipCode = joining,
 			ReloadResources = !joining,
 			ContextTag = "gamemenu",
 			CancellationToken = token,
@@ -275,8 +276,8 @@ internal class GameInstance : IGameInstance
 
 		try
 		{
-			// Developer sessions enroll assemblies received from the host.
-			enroller.LoadPackage( Package.FullIdent, !IsDeveloperHost );
+			// Joining clients load the host's code in LoadNetworkTables.
+			if ( !joining ) enroller.LoadPackage( Package.FullIdent );
 		}
 		catch ( Exception e )
 		{
@@ -431,8 +432,8 @@ internal class GameInstance : IGameInstance
 			}
 		};
 
-		// The editor's asset system compiles shaders
-		if ( !Application.IsEditor && !Application.IsHeadless )
+		// Only development clients hotload shader source. Retail clients consume cooked packages.
+		if ( !Application.IsRetail && !Application.IsEditor && !Application.IsHeadless )
 		{
 			Sandbox.Engine.Shaders.ShaderHotload.Watch( FileSystem.Mounted );
 		}
